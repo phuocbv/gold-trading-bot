@@ -172,33 +172,53 @@ async function loadStoredSignals() {
 }
 
 /**
+ * Mã tín hiệu: tài sản | chiều | giờ mở nến tín hiệu (ms) | khung. Nhiều khung có cùng giờ mở nến (vd 15m, 1h, 2h, 4h lúc
+ * 12:00) nên mã phải có khung, không thì tín hiệu cùng chiều của khung khác bị gộp mất. Bản ghi cũ có mã không gồm khung
+ * (legacySignalId) vẫn được nhận ra theo khung của bản ghi
+ */
+function signalId(symbol, action, candleTime, timeframe) {
+  return `${symbol}|${action}|${new Date(candleTime).getTime()}|${timeframe}`;
+}
+const legacySignalId = (rec) => `${rec.symbol}|${rec.action}|${Date.parse(rec.candleTime)}`;
+
+// Bản ghi của cùng tín hiệu (cùng tài sản, chiều, nến, khung) theo mã mới, hoặc mã cũ cùng khung
+function findSameSignal(byId, rec) {
+  if (byId.has(rec.id)) return byId.get(rec.id);
+  const legacy = byId.get(legacySignalId(rec));
+  return legacy && (legacy.timeframe || CONFIG.timeframe) === rec.timeframe ? legacy : null;
+}
+
+/**
  * Bổ sung tín hiệu tính lại bằng backtest (npm run backtest:day) vào danh sách tín hiệu, có chống trùng theo mã tín hiệu
- * (tài sản | chiều | giờ mở nến tín hiệu, giống bot thật): đã có tín hiệu bot thật thì bỏ qua (kể cả tín hiệu bot đã loại
- * ở cùng nến và khung), đã có tín hiệu bổ sung thì chỉ cập nhật khi tiến triển hơn (vd: lần trước còn mở, nay đã chạm TP1).
+ * (signalId, giống bot thật): đã có tín hiệu bot thật thì bỏ qua (kể cả tín hiệu bot đã loại ở cùng nến và khung), đã có
+ * tín hiệu bổ sung thì chỉ cập nhật khi tiến triển hơn (vd: lần trước còn mở, nay đã chạm TP1).
  * Có Postgres thì ghi vào Postgres (bot đang chạy tự nạp trong vòng một phút), không có thì ghi vào file JSON.
  * @param {Array<object>} list - Bản ghi cùng cấu trúc recordSignal, origin = 'backtest'
  * @returns {Promise<{added: number, updated: number, unchanged: number, live: number}>}
  */
 async function backfillSignals(list) {
   const counts = { added: 0, updated: 0, unchanged: 0, live: 0 };
-  const decide = (existing, filtered, rec) => {
-    if (filtered) return 'live';
+  const decide = (existing, rec) => {
     if (!existing) return 'added';
     if (existing.origin !== 'backtest') return 'live';
     return compareProgress(rec, existing) > 0 ? 'updated' : 'unchanged';
   };
+  // Cập nhật bản ghi mã cũ thì giữ mã đó để không thành hai dòng
+  const rowFor = (rec, existing) => (existing ? { ...rec, id: existing.id } : rec);
 
   if (dbEnabled()) {
     await withTransaction(async (client) => {
-      const ids = list.flatMap((r) => [r.id, filteredId(r.id, r.timeframe)]);
+      const ids = list.flatMap((r) => [r.id, legacySignalId(r)]);
       const { rows } = await client.query('SELECT data FROM signals WHERE id = ANY($1) FOR UPDATE', [ids]);
-      const existing = new Map(rows.map((r) => [r.data.id, r.data]));
+      const byId = new Map(rows.map((r) => [r.data.id, r.data]));
       for (const rec of list) {
-        const result = decide(existing.get(rec.id), existing.get(filteredId(rec.id, rec.timeframe)), rec);
+        const existing = findSameSignal(byId, rec);
+        const result = decide(existing, rec);
         counts[result]++;
         if (result === 'added' || result === 'updated') {
-          await upsertSignal(client, rec);
-          existing.set(rec.id, rec);
+          const row = rowFor(rec, existing);
+          await upsertSignal(client, row);
+          byId.set(row.id, row);
         }
       }
     });
@@ -206,12 +226,17 @@ async function backfillSignals(list) {
   }
 
   load();
+  const byId = new Map(records.map((r) => [r.id, r]));
   for (const rec of list) {
-    const at = records.findIndex((r) => r.id === rec.id);
-    const result = decide(records[at], records.find((r) => r.id === filteredId(rec.id, rec.timeframe)), rec);
+    const existing = findSameSignal(byId, rec);
+    const result = decide(existing, rec);
     counts[result]++;
-    if (result === 'added') records.push(rec);
-    if (result === 'updated') records[at] = rec;
+    if (result === 'added' || result === 'updated') {
+      const row = rowFor(rec, existing);
+      if (existing) records[records.indexOf(existing)] = row;
+      else records.push(row);
+      byId.set(row.id, row);
+    }
   }
   if (counts.added + counts.updated > 0) {
     records.sort((a, b) => Date.parse(a.candleTime) - Date.parse(b.candleTime));
@@ -240,10 +265,6 @@ function rejectReasonOf(rec) {
   return rec.sent ? null : rec.rejectReason || 'ai';
 }
 
-// Mã của tín hiệu bị loại có thêm khung: nhiều khung cùng giờ mở nến (vd 15m và 1h lúc 12:00) không giành chung một mã,
-// nhất là với tín hiệu đã gửi (mã không có khung, trùng với mã tín hiệu bổ sung từ backtest)
-const filteredId = (sentId, timeframe) => `${sentId}|${timeframe}`;
-
 /**
  * Ghi nhận một tín hiệu vừa phát, hoặc bị loại (dưới ngưỡng điểm, cooldown, giờ ra tin, AI từ chối), để theo dõi kết quả
  * TP1/SL
@@ -251,20 +272,20 @@ const filteredId = (sentId, timeframe) => `${sentId}|${timeframe}`;
  * @param {object} meta - { candleTime, sent: đã qua mọi bộ lọc và gửi đi, delivered: Telegram gửi thành công,
  *   source: nguồn dữ liệu nến, rejectReason: khóa của REJECT_REASONS khi không gửi, rejectDetail: chi tiết lý do }
  * @returns {object|null} Bản ghi vừa thêm vào dashboard, hoặc bản ghi cũ vừa chuyển từ bị loại sang đã gửi;
- *   null nếu không có gì mới (đã ghi nhận nến này, hoặc đã có tín hiệu cùng mã, vd khung khác cùng chiều trên nến cùng giờ mở)
+ *   null nếu bot đã ghi nhận tín hiệu này (cùng nến, khung, chiều)
  */
 function recordSignal(signal, { candleTime, sent, delivered, source, rejectReason = null, rejectDetail = null }) {
   load();
-  const sentId = `${signal.symbol}|${signal.action}|${candleTime}`;
   const timeframe = signal.timeframe || CONFIG.timeframe;
   const signalTime = new Date(candleTime).toISOString();
   const ai = signal.aiReview;
+  const sameCandle = (r) => r.symbol === signal.symbol && r.action === signal.action && r.candleTime === signalTime &&
+    (r.timeframe || CONFIG.timeframe) === timeframe;
   // Bot đã ghi nhận đúng nến, khung, chiều này (vd khởi động lại bot thì nến gần nhất được phân tích lại)
-  const same = records.find((r) => r.origin !== 'backtest' && r.symbol === signal.symbol && r.action === signal.action &&
-    r.candleTime === signalTime && (r.timeframe || CONFIG.timeframe) === timeframe);
-  if (!sent && same) return null;
-  // Lần phân tích trước bị loại (vd AI từ chối), nay được duyệt và gửi đi: cập nhật để thống kê tính đúng là đã gửi
-  if (sent && same && !same.sent) {
+  const same = records.find((r) => r.origin !== 'backtest' && sameCandle(r));
+  if (same) {
+    if (!sent || same.sent) return null;
+    // Lần phân tích trước bị loại (vd AI từ chối), nay được duyệt và gửi đi: cập nhật để thống kê tính đúng là đã gửi
     Object.assign(same, {
       sent: true,
       delivered: Boolean(delivered),
@@ -277,17 +298,13 @@ function recordSignal(signal, { candleTime, sent, delivered, source, rejectReaso
     return same;
   }
 
-  const id = sent ? sentId : filteredId(sentId, timeframe);
-  let existing = records.find((r) => r.id === id);
-  // Tín hiệu bổ sung từ backtest cùng nến được thay bằng tín hiệu bot thật
-  if (existing && existing.origin === 'backtest') {
-    records.splice(records.indexOf(existing), 1);
-    existing = null;
-  }
-  if (existing) return null;
+  // Tín hiệu bổ sung từ backtest cùng nến được thay bằng tín hiệu bot thật, giữ mã của bản ghi đó (bản ghi cũ có mã
+  // không gồm khung) để Postgres ghi đè đúng dòng
+  const backfilled = records.find((r) => r.origin === 'backtest' && sameCandle(r));
+  if (backfilled) records.splice(records.indexOf(backfilled), 1);
 
   const rec = {
-    id,
+    id: backfilled ? backfilled.id : signalId(signal.symbol, signal.action, candleTime, timeframe),
     symbol: signal.symbol,
     displayName: signal.displayName || signal.symbol,
     strategy: primaryStrategyName(signal.strategy),
@@ -492,6 +509,7 @@ module.exports = {
   flushSignals,
   REJECT_REASONS,
   rejectReasonOf,
+  signalId,
   recordSignal,
   hasOpenSignals,
   updateOpenSignals,

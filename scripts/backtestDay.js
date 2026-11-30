@@ -16,7 +16,7 @@ const { getStrategyPlan, planSignature } = require('../src/strategies');
 const { parseDay, daySignalsFor } = require('../src/backtest/daySignals');
 const { dayKey } = require('../src/backtest/monthly');
 const { saveDayChecks } = require('../src/backtest/store');
-const { loadStoredSignals, backfillSignals, REJECT_REASONS } = require('../src/services/signalTracker');
+const { loadStoredSignals, backfillSignals, REJECT_REASONS, signalId } = require('../src/services/signalTracker');
 const { dbEnabled, closeDb } = require('../src/services/db');
 
 const ACTION_LABELS = { BUY: 'MUA', SELL: 'BÁN' };
@@ -55,7 +55,7 @@ const dayLabel = (d) => `${WEEKDAYS[new Date(`${d}T00:00:00Z`).getUTCDay()]} ${d
  */
 function toSignalRecords(res) {
   return res.timeframes.filter((t) => !t.error).flatMap((t) => t.signals.map((s) => ({
-    id: `${res.symbol}|${s.action}|${Date.parse(s.candleTime)}`,
+    id: signalId(res.symbol, s.action, s.candleTime, t.timeframe),
     origin: 'backtest',
     symbol: res.symbol,
     displayName: res.displayName,
