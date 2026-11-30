@@ -25,6 +25,7 @@ Hệ thống tự động phân tích thị trường Vàng (XAU/USD) & Crypto (
 - Kết nối trực tiếp **TradingView WebSocket Datafeed** (chuẩn 100% Forex) và **Binance Spot Datafeed** (lấy chính xác Taker Buy/Sell Volume để tính Order Flow Delta).
 - Hỗ trợ chế độ kiểm tra nhanh 1 lần: `node bot.js --once`.
 - Theo dõi kết quả tín hiệu (tab **Tín hiệu thực tế**): mỗi phút (`SIGNAL_UPDATE_CRON`), khi còn lệnh đang mở bot tải nến của khung nhỏ nhất đang chạy (vd 15m), kể cả nến chưa đóng, để cập nhật lãi/lỗ tạm tính và đóng lệnh ngay khi giá chạm TP1/SL, cho cả lệnh khung 1h/2h/4h/1D; thị trường nghỉ thì giãn ra 15 phút. Số nến theo dõi và hết hạn (`SIGNAL_TRACK_HORIZON_BARS`) vẫn tính theo nến khung của lệnh. So với backtest (chấm bằng nến khung của lệnh) chỉ khác khi một nến khung lớn chạm cả TP1 lẫn SL: backtest tính SL, bot thật tính theo mức chạm trước.
+- Tín hiệu bot loại cũng được lưu và theo dõi TP1/SL như lệnh thường, kèm lý do (`rejectReason`, chi tiết ở `rejectDetail`): dưới ngưỡng điểm (`score`), trong cooldown (`cooldown`), trùng giờ ra tin (`news`), AI từ chối (`ai`, kèm nhận xét của AI). Mỗi lý do ghi tối đa một lần trong `SIGNAL_COOLDOWN_BARS` nến cùng chiều để một setup kéo dài không bị ghi ở mọi nến. Dashboard lọc theo từng loại ở bộ lọc **Tín hiệu** (mặc định chỉ lệnh đã gửi) và hiện cột **Lý do loại**.
 
 ### 3. Chạy Nhiều Khung Thời Gian & Báo Cáo Backtest:
 - Mỗi phương pháp chạy ở khung riêng qua biến `STRATEGIES` (vd: `donchian-55@4h`). Mặc định: 6 phương pháp cũ ở `TIMEFRAME` (15m, đã tắt Order Flow), **Donchian Breakout (Turtle 55 + EMA200)** ở khung 1h, 2h, 4h, 1D và **Supertrend (10,3 + EMA200)** ở khung 1D.
@@ -46,7 +47,7 @@ DATABASE_URL=postgres://user:password@host:5432/dbname?sslmode=require
 
 | Bảng | Nội dung |
 | --- | --- |
-| `signals` | Tín hiệu bot đã phát (hoặc AI từ chối) và kết quả TP1/SL/hết hạn; cột `data` là bản ghi đầy đủ, `r_multiple` là R của lệnh đã đóng, `origin` là `'bot'` (bot thật) hoặc `'backtest'` (bổ sung bằng `npm run backtest:day`) |
+| `signals` | Tín hiệu bot đã phát hoặc đã loại (kèm lý do trong `data.rejectReason`) và kết quả TP1/SL/hết hạn; cột `data` là bản ghi đầy đủ, `r_multiple` là R của lệnh đã đóng, `origin` là `'bot'` (bot thật) hoặc `'backtest'` (bổ sung bằng `npm run backtest:day`) |
 | `backtest_runs` | Mỗi lần tạo báo cáo backtest là một bản riêng, không ghi đè: `kind = 'report'` tổng hợp, `'monthly'` theo tháng của `year`, `'day'` kết quả `npm run backtest:day` (mỗi ngày mỗi tài sản một dòng, chạy lại thì thay bằng lần mới nhất; ngày ở `payload->>'day'`) |
 | `backtest_trades` | Từng lệnh backtest của báo cáo tổng hợp, cộng dồn qua các lần chạy nên giữ được cả giai đoạn TradingView ẩn danh không còn trả về (15m chỉ ~2 tháng gần nhất) |
 

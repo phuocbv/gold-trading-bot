@@ -103,6 +103,7 @@ function registerDashboard(app) {
       user: sessionUser(req),
       timeframe: CONFIG.timeframe,
       horizonBars: CONFIG.signalTrackHorizonBars,
+      cooldownBars: CONFIG.signalCooldownBars,
       assets: symbols.map(describeAsset),
       // Phương pháp và khung đang chạy, để bộ lọc có đủ lựa chọn kể cả khi chưa có tín hiệu nào
       strategies: [...new Set([...getStrategyPlan().values()].flat().map((s) => primaryStrategyName(s.name)))],

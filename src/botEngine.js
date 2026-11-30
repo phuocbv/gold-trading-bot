@@ -45,15 +45,19 @@ function describeDashboardGroup() {
 // Thời điểm mở của nến đã đóng gần nhất đã được phân tích, theo từng tài sản + khung thời gian
 const lastAnalyzedCandle = new Map();
 
-// Cooldown theo khung thời gian: tín hiệu đã gửi, và riêng cho việc ghi nhận tín hiệu bị AI từ chối
+// Cooldown theo khung thời gian: tín hiệu đã gửi, và riêng cho việc ghi nhận tín hiệu bị loại theo từng lý do
 // (để một setup kéo dài không bị ghi lặp ở mọi nến)
 const cooldowns = new Map();
 function cooldownsFor(timeframe) {
   if (!cooldowns.has(timeframe)) {
     const windowMs = timeframeToMs(timeframe);
+    const filtered = new Map();
     cooldowns.set(timeframe, {
       sent: new SignalCooldown(CONFIG.signalCooldownBars, windowMs),
-      rejected: new SignalCooldown(CONFIG.signalCooldownBars, windowMs),
+      filtered: (reason) => {
+        if (!filtered.has(reason)) filtered.set(reason, new SignalCooldown(CONFIG.signalCooldownBars, windowMs));
+        return filtered.get(reason);
+      },
     });
   }
   return cooldowns.get(timeframe);
@@ -65,7 +69,7 @@ try {
     // Tín hiệu bổ sung từ backtest (npm run backtest:day) bot chưa từng phát nên không tính cooldown
     if (rec.origin === 'backtest') continue;
     const cd = cooldownsFor(rec.timeframe || CONFIG.timeframe);
-    (rec.sent ? cd.sent : cd.rejected).record(rec.symbol, rec.action, Date.parse(rec.candleTime));
+    (rec.sent ? cd.sent : cd.filtered(signalTracker.rejectReasonOf(rec))).record(rec.symbol, rec.action, Date.parse(rec.candleTime));
   }
 } catch (err) {
   console.error('❌ [SignalTracker] Không khôi phục được cooldown từ dữ liệu đã lưu:', err.message);
@@ -181,7 +185,7 @@ async function scanSingleSymbol(symbol, timeframe = CONFIG.timeframe, strategyLi
     return;
   }
   lastAnalyzedCandle.set(stateKey, candleTime);
-  const { sent: signalCooldown, rejected: rejectedCooldown } = cooldownsFor(timeframe);
+  const { sent: signalCooldown, filtered: filteredCooldown } = cooldownsFor(timeframe);
 
   const snapshot = createMarketSnapshot(marketData, timeframe);
   const prevPrice = marketData.closes[marketData.closes.length - 2];
@@ -209,12 +213,20 @@ async function scanSingleSymbol(symbol, timeframe = CONFIG.timeframe, strategyLi
   // tín hiệu nến 2h/4h/1D chỉ vì có tin ra từ nhiều giờ trước trong cùng cây nến
   const blackoutFrom = Math.max(candleTime, Date.now() - 60 * 60 * 1000);
   const newsEvents = runSafely('News', () => getNewsBlackout(Date.now(), blackoutFrom), []);
-  if (newsEvents.length > 0) {
-    console.log(`⛔ [${snapshot.displayName}] Bỏ qua ${candidateSignals.length} tín hiệu: đang trong khung ±${CONFIG.newsBlackoutMinutes} phút quanh tin ${newsEvents.map(describeEvent).join(', ')}.`);
-    return;
-  }
+  const newsText = newsEvents.map(describeEvent).join(', ');
 
   console.log(`⚡ [${snapshot.displayName}] Phát hiện ${candidateSignals.length} tín hiệu kỹ thuật tiềm năng tại giá $${snapshot.currentPrice.toFixed(2)}! Bắt đầu chấm điểm & thẩm định...`);
+
+  // Ghi nhận cả tín hiệu bị loại kèm lý do để dashboard đánh giá được từng bộ lọc. Mỗi lý do chỉ ghi một lần trong
+  // khoảng cooldown, giống tín hiệu đã gửi, để một setup kéo dài không bị ghi lặp ở mọi nến
+  const recordFiltered = (signal, reason, detail) => {
+    const cd = filteredCooldown(reason);
+    if (cd.isCoolingDown(symbol, signal.action, candleTime)) return;
+    cd.record(symbol, signal.action, candleTime);
+    runSafely('SignalTracker', () => signalTracker.recordSignal(signal, {
+      candleTime, sent: false, delivered: false, source: marketData.source, rejectReason: reason, rejectDetail: detail,
+    }));
+  };
 
   // 2. Chấm điểm trọng số và Thẩm định tín hiệu qua AI
   for (const signal of candidateSignals) {
@@ -236,11 +248,21 @@ async function scanSingleSymbol(symbol, timeframe = CONFIG.timeframe, strategyLi
 
     if (signal.score != null && signal.score < minThreshold) {
       console.log(`✋ Tín hiệu bị loại bỏ do điểm chất lượng (${signal.score}/100) thấp hơn ngưỡng tối thiểu (${minThreshold}).`);
+      recordFiltered(signal, 'score', `${signal.score}/100, ngưỡng ${minThreshold}`);
       continue;
     }
 
     if (signalCooldown.isCoolingDown(symbol, signal.action, candleTime)) {
       console.log(`⏳ Bỏ qua: đã phát tín hiệu ${signal.action} cho ${snapshot.displayName} (${timeframe}) trong ${CONFIG.signalCooldownBars} nến gần đây.`);
+      const last = signalCooldown.lastTime(symbol, signal.action);
+      recordFiltered(signal, 'cooldown', `đã phát ${signal.action === 'BUY' ? 'MUA' : 'BÁN'} ở nến ${shortTime(last)}, chờ ${CONFIG.signalCooldownBars} nến`);
+      continue;
+    }
+
+    // Xét sau ngưỡng điểm và cooldown để tín hiệu bị chặn vì tin là tín hiệu lẽ ra đã được gửi
+    if (newsEvents.length > 0) {
+      console.log(`⛔ Bỏ qua: đang trong khung ±${CONFIG.newsBlackoutMinutes} phút quanh tin ${newsText}.`);
+      recordFiltered(signal, 'news', `±${CONFIG.newsBlackoutMinutes} phút quanh tin ${newsText}`);
       continue;
     }
 
@@ -260,25 +282,27 @@ async function scanSingleSymbol(symbol, timeframe = CONFIG.timeframe, strategyLi
     }
 
     signal.aiReview = aiReview;
-    let delivered = false;
-    if (shouldSend) {
-      delivered = await sendTradeAlert(signal);
-      signalCooldown.record(symbol, signal.action, candleTime);
-      console.log(`🚀 ĐÃ PHÁT TÍN HIỆU THÀNH CÔNG: [${snapshot.displayName}] ${signal.action} $${signal.entry.toFixed(2)} [Điểm: ${signal.score || 'N/A'}] qua Telegram!\n`);
+    if (!shouldSend) {
+      recordFiltered(signal, 'ai', `tin cậy ${aiReview.confidence}% (cần ${CONFIG.aiMinConfidence}%). ${aiReview.reasoning || ''}`.trim());
+      continue;
     }
 
-    // Ghi nhận cả tín hiệu bị AI từ chối để dashboard so sánh được hiệu quả của bộ lọc AI
-    if (shouldSend || !rejectedCooldown.isCoolingDown(symbol, signal.action, candleTime)) {
-      if (!shouldSend) rejectedCooldown.record(symbol, signal.action, candleTime);
-      const rec = runSafely('SignalTracker', () => signalTracker.recordSignal(signal, { candleTime, sent: shouldSend, delivered, source: marketData.source }));
-      // Nhóm dashboard chỉ nhận lệnh đã qua AI và thật sự được ghi vào dashboard (không gồm lệnh trùng mã với lệnh đã có),
-      // thuộc các phương pháp trong TELEGRAM_DASHBOARD_STRATEGIES
-      if (rec && rec.sent && CONFIG.telegramDashboardChatId && sendsToDashboardGroup(rec)) {
-        const ok = await sendTradeAlert(signal, { chatId: CONFIG.telegramDashboardChatId });
-        if (ok) console.log(`📒 Đã gửi lệnh ${rec.id} (${rec.timeframe}) vào nhóm Telegram dashboard.`);
-      }
+    const delivered = await sendTradeAlert(signal);
+    signalCooldown.record(symbol, signal.action, candleTime);
+    console.log(`🚀 ĐÃ PHÁT TÍN HIỆU THÀNH CÔNG: [${snapshot.displayName}] ${signal.action} $${signal.entry.toFixed(2)} [Điểm: ${signal.score || 'N/A'}] qua Telegram!\n`);
+    const rec = runSafely('SignalTracker', () => signalTracker.recordSignal(signal, { candleTime, sent: true, delivered, source: marketData.source }));
+    // Nhóm dashboard chỉ nhận lệnh đã qua AI và thật sự được ghi vào dashboard (không gồm lệnh trùng mã với lệnh đã có),
+    // thuộc các phương pháp trong TELEGRAM_DASHBOARD_STRATEGIES
+    if (rec && rec.sent && CONFIG.telegramDashboardChatId && sendsToDashboardGroup(rec)) {
+      const ok = await sendTradeAlert(signal, { chatId: CONFIG.telegramDashboardChatId });
+      if (ok) console.log(`📒 Đã gửi lệnh ${rec.id} (${rec.timeframe}) vào nhóm Telegram dashboard.`);
     }
   }
+}
+
+// 'HH:MM DD-MM' theo giờ VN, cùng kiểu cột thời gian trên dashboard
+function shortTime(t) {
+  return new Date(t).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
 }
 
 /**

@@ -196,6 +196,8 @@
     box-shadow: inset 0 -1px 0 var(--axis);
   }
   td { padding: 8px 7px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  td.reason-cell { max-width: 320px; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); cursor: pointer; }
+  td.reason-cell.expanded { white-space: normal; min-width: 320px; }
   tbody tr:hover td { background: var(--hover); }
   .num { text-align: right; font-variant-numeric: tabular-nums; }
   .name-cell { font-weight: 500; }
@@ -314,13 +316,9 @@
     <div class="field">Khung
       <details class="multi" id="f-timeframe" data-label="Khung"><summary></summary><div class="multi-menu"></div></details>
     </div>
-    <label class="field">Tín hiệu
-      <select id="f-sent">
-        <option value="SENT">Đã gửi Telegram</option>
-        <option value="REJECTED">Bị AI từ chối</option>
-        <option value="ALL">Tất cả</option>
-      </select>
-    </label>
+    <div class="field">Tín hiệu
+      <details class="multi" id="f-sent" data-label="Tín hiệu"><summary></summary><div class="multi-menu"></div></details>
+    </div>
     <label class="field">Nguồn
       <select id="f-origin">
         <option value="ALL">Tất cả</option>
@@ -496,6 +494,17 @@
     EXPIRED: { cls: 'expired', icon: '–', label: 'Hết hạn' },
     OPEN: { cls: 'open', icon: '', label: 'Đang mở' },
   };
+  // Tín hiệu đã gửi và các lý do bot loại tín hiệu (rejectReason), theo thứ tự bộ lọc
+  const SIGNAL_KINDS = [
+    { value: 'sent', label: 'Đã gửi Telegram' },
+    { value: 'score', label: 'Dưới ngưỡng điểm' },
+    { value: 'cooldown', label: 'Trong cooldown' },
+    { value: 'news', label: 'Trùng giờ ra tin' },
+    { value: 'ai', label: 'AI từ chối' },
+  ];
+  const KIND_LABEL = Object.fromEntries(SIGNAL_KINDS.map((k) => [k.value, k.label]));
+  // Bản ghi cũ chưa có rejectReason là tín hiệu bị AI từ chối
+  const kindOf = (r) => (r.sent ? 'sent' : r.rejectReason || 'ai');
 
   const state = {
     data: null,
@@ -521,7 +530,8 @@
     btRangePage: 1,
     btRangePageSize: 20,
     // origin: tín hiệu bot thật hoặc bổ sung bằng npm run backtest:day (quy trình bot, chưa qua AI)
-    filters: { range: 'ALL', symbol: 'ALL', strategy: [], timeframe: [], sent: 'SENT', origin: 'ALL', unit: 'USD' },
+    // sent: các loại trong SIGNAL_KINDS đang chọn, [] = tất cả
+    filters: { range: 'ALL', symbol: 'ALL', strategy: [], timeframe: [], sent: ['sent'], origin: 'ALL', unit: 'USD' },
     sizes: {},
   };
 
@@ -544,6 +554,9 @@
     f.strategy = asList(f.strategy);
     f.timeframe = asList(f.timeframe);
   }
+  // Bộ lọc tín hiệu cũ: 'SENT' | 'REJECTED' (AI từ chối) | 'ALL'
+  state.filters.sent = Array.isArray(state.filters.sent) ? asList(state.filters.sent)
+    : ({ SENT: ['sent'], REJECTED: ['ai'], ALL: [] })[state.filters.sent] || ['sent'];
   // Link /dashboard#backtest mở thẳng tab báo cáo
   if (location.hash === '#backtest') state.view = 'backtest';
   else if (location.hash === '#live') state.view = 'live';
@@ -627,7 +640,7 @@
       (f.symbol === 'ALL' || r.symbol === f.symbol) &&
       picked(f.strategy, r.strategy) &&
       picked(f.timeframe, tfOf(r)) &&
-      (f.sent === 'ALL' || (f.sent === 'SENT' ? r.sent : !r.sent)) &&
+      picked(f.sent, kindOf(r)) &&
       (f.origin === 'ALL' || (f.origin === 'BACKTEST') === (r.origin === 'backtest')));
   }
 
@@ -709,8 +722,8 @@
   function renderControls() {
     const f = state.filters;
     $('#f-range').value = f.range;
-    $('#f-sent').value = f.sent;
     $('#f-origin').value = f.origin;
+    f.sent = syncMulti($('#f-sent'), SIGNAL_KINDS, f.sent, 'loại');
     f.symbol = syncOptions($('#f-symbol'), [
       { value: 'ALL', label: 'Tất cả' },
       ...assets().map((a) => ({ value: a.symbol, label: a.displayName })),
@@ -751,14 +764,14 @@
   }
 
   function bindControls() {
-    for (const [id, key] of [['#f-range', 'range'], ['#f-symbol', 'symbol'], ['#f-sent', 'sent'], ['#f-origin', 'origin']]) {
+    for (const [id, key] of [['#f-range', 'range'], ['#f-symbol', 'symbol'], ['#f-origin', 'origin']]) {
       $(id).addEventListener('change', (e) => {
         state.filters[key] = e.target.value;
         persist();
         render();
       });
     }
-    for (const key of ['strategy', 'timeframe']) {
+    for (const key of ['strategy', 'timeframe', 'sent']) {
       bindMulti($(`#f-${key}`), (list) => {
         state.filters[key] = list;
         persist();
@@ -1130,10 +1143,22 @@
     if (r.origin === 'backtest') {
       return el('span', { class: 'tag', title: 'Bổ sung bằng npm run backtest:day: tín hiệu quy trình bot sẽ phát, chưa qua AI và chặn tin tức' }, 'backtest');
     }
+    // Bị loại trước bước AI (dưới ngưỡng điểm, cooldown, giờ ra tin)
+    if (!r.sent && kindOf(r) !== 'ai') return el('span', { class: 'muted', title: 'Bị loại trước bước AI' }, '—');
     if (!r.aiMode) return 'Tắt';
     if (r.aiMode === 'ERROR_FALLBACK') return 'AI lỗi, tự duyệt';
     if (r.aiMode === 'TECHNICAL_FALLBACK') return 'Không';
     return `${r.sent ? 'Duyệt' : 'Từ chối'} ${r.aiConfidence}%`;
+  }
+
+  // Lý do bot không gửi tín hiệu; chi tiết dài (vd nhận xét của AI) bị cắt bớt, bấm vào để xem đủ
+  function reasonCell(r) {
+    if (r.sent) return el('td', {});
+    const label = KIND_LABEL[kindOf(r)];
+    const text = r.rejectDetail ? `${label}: ${r.rejectDetail}` : label;
+    const td = el('td', { class: 'reason-cell', title: text }, text);
+    td.addEventListener('click', () => td.classList.toggle('expanded'));
+    return td;
   }
 
   function renderSignals(list) {
@@ -1147,12 +1172,15 @@
       return;
     }
 
+    // Cột lý do chỉ hiện khi đang xem cả tín hiệu bị loại
+    const showReason = sorted.some((r) => !r.sent);
     const head = el('tr', {},
       ...['Thời gian', 'Tài sản', 'Phương pháp', 'Khung', 'Lệnh'].map((h) => el('th', {}, h)),
       ...['Điểm', 'Entry', 'SL', 'TP1'].map((h) => el('th', { class: 'num' }, h)),
       el('th', {}, 'Trạng thái'),
       el('th', { class: 'num' }, 'Kết quả'),
-      el('th', {}, 'AI'));
+      el('th', {}, 'AI'),
+      showReason ? el('th', {}, 'Lý do loại') : null);
 
     const rows = sorted.slice(0, MAX_ROWS).map((r) => {
       const st = STATUS[r.status] || STATUS.OPEN;
@@ -1175,7 +1203,8 @@
           el('span', { class: signClass(v), title: r.status === 'OPEN' ? `Tạm tính theo giá lúc ${fmtTime(r.priceTime || r.lastCheckedTime)}` : null },
             `${r.status === 'OPEN' ? '~' : ''}${fmtValue(v)}`),
           state.filters.unit === 'USD' ? el('span', { class: 'tag' }, `${sign(r.r)}${abs2(r.r)}R`) : null),
-        el('td', {}, aiLabel(r), r.sent && !r.delivered && r.origin !== 'backtest' ? el('span', { class: 'tag' }, 'gửi lỗi') : null));
+        el('td', {}, aiLabel(r), r.sent && !r.delivered && r.origin !== 'backtest' ? el('span', { class: 'tag' }, 'gửi lỗi') : null),
+        showReason ? reasonCell(r) : null);
     });
 
     host.replaceChildren(el('table', {}, el('thead', {}, head), el('tbody', {}, rows)));
@@ -1217,7 +1246,9 @@
       'nếu cùng một nến chạm cả hai thì tính là thua. Lãi/lỗ của lệnh đang mở tạm tính theo giá ở lần kiểm tra gần nhất. ' +
       `Sau ${d.horizonBars} nến của khung tương ứng (${horizonText}) chưa chạm thì chốt theo giá đóng cửa (Hết hạn). ` +
       'Tỉ lệ thắng = TP1 / (TP1 + SL). Lãi/lỗ USD = chênh lệch giá × khối lượng (Vàng: 1 lot = 100 oz); ' +
-      '1R = khoảng cách Entry → SL. Chưa trừ spread và phí giao dịch.';
+      '1R = khoảng cách Entry → SL. Chưa trừ spread và phí giao dịch. ' +
+      'Tín hiệu bot loại (dưới ngưỡng điểm, trong cooldown, trùng giờ ra tin, AI từ chối) cũng được theo dõi như lệnh thường ' +
+      `để đánh giá từng bộ lọc; mỗi lý do ghi tối đa một lần trong ${d.cooldownBars || 4} nến cùng chiều.`;
   }
 
   function minutesOf(tf) {
@@ -1774,7 +1805,7 @@
           res.live.map((s) => el('tr', {},
             el('td', {}, when(s.time)), el('td', {}, s.timeframe), el('td', { class: 'name-cell' }, s.strategy),
             actionCell(s.action), el('td', { class: 'num' }, s.score), el('td', { class: 'num' }, fmtPrice(s.entry)),
-            el('td', {}, s.sent ? 'Đã gửi' : el('span', { class: 'muted' }, 'AI từ chối')),
+            el('td', {}, s.sent ? 'Đã gửi' : el('span', { class: 'muted', title: s.rejectDetail || null }, KIND_LABEL[s.rejectReason || 'ai'])),
             el('td', {}, STATUS[s.status] ? statusOf(s.status) : s.status),
             el('td', { class: `num ${signClass(s.r)}` }, fmtR(s.r))))),
       ]);

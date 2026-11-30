@@ -26,6 +26,11 @@ class SignalCooldown {
     return last != null && candleTime - last < this.windowMs;
   }
 
+  // Giờ mở nến của lần phát gần nhất, null nếu chưa phát
+  lastTime(symbol, action) {
+    return this.lastSent.get(`${symbol}|${action}`) ?? null;
+  }
+
   record(symbol, action, candleTime) {
     const key = `${symbol}|${action}`;
     const last = this.lastSent.get(key);

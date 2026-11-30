@@ -3,7 +3,7 @@ const CONFIG = require('../config');
 
 // Bảng được tạo tự động ở lần kết nối đầu tiên
 const SCHEMA = `
--- Tín hiệu bot đã phát (hoặc AI từ chối) và kết quả TP1/SL; data là bản ghi đầy đủ của signalTracker,
+-- Tín hiệu bot đã phát hoặc đã loại (lý do trong data.rejectReason) và kết quả TP1/SL; data là bản ghi đầy đủ của signalTracker,
 -- các cột còn lại tách ra để truy vấn thống kê
 CREATE TABLE IF NOT EXISTS signals (
   id TEXT PRIMARY KEY,

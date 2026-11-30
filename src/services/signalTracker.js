@@ -173,15 +173,16 @@ async function loadStoredSignals() {
 
 /**
  * Bổ sung tín hiệu tính lại bằng backtest (npm run backtest:day) vào danh sách tín hiệu, có chống trùng theo mã tín hiệu
- * (tài sản | chiều | giờ mở nến tín hiệu, giống bot thật): đã có tín hiệu bot thật thì bỏ qua, đã có tín hiệu bổ sung thì
- * chỉ cập nhật khi tiến triển hơn (vd: lần trước còn mở, nay đã chạm TP1). Có Postgres thì ghi vào Postgres (bot đang chạy
- * tự nạp trong vòng một phút), không có thì ghi vào file JSON.
+ * (tài sản | chiều | giờ mở nến tín hiệu, giống bot thật): đã có tín hiệu bot thật thì bỏ qua (kể cả tín hiệu bot đã loại
+ * ở cùng nến và khung), đã có tín hiệu bổ sung thì chỉ cập nhật khi tiến triển hơn (vd: lần trước còn mở, nay đã chạm TP1).
+ * Có Postgres thì ghi vào Postgres (bot đang chạy tự nạp trong vòng một phút), không có thì ghi vào file JSON.
  * @param {Array<object>} list - Bản ghi cùng cấu trúc recordSignal, origin = 'backtest'
  * @returns {Promise<{added: number, updated: number, unchanged: number, live: number}>}
  */
 async function backfillSignals(list) {
   const counts = { added: 0, updated: 0, unchanged: 0, live: 0 };
-  const decide = (existing, rec) => {
+  const decide = (existing, filtered, rec) => {
+    if (filtered) return 'live';
     if (!existing) return 'added';
     if (existing.origin !== 'backtest') return 'live';
     return compareProgress(rec, existing) > 0 ? 'updated' : 'unchanged';
@@ -189,10 +190,11 @@ async function backfillSignals(list) {
 
   if (dbEnabled()) {
     await withTransaction(async (client) => {
-      const { rows } = await client.query('SELECT data FROM signals WHERE id = ANY($1) FOR UPDATE', [list.map((r) => r.id)]);
+      const ids = list.flatMap((r) => [r.id, filteredId(r.id, r.timeframe)]);
+      const { rows } = await client.query('SELECT data FROM signals WHERE id = ANY($1) FOR UPDATE', [ids]);
       const existing = new Map(rows.map((r) => [r.data.id, r.data]));
       for (const rec of list) {
-        const result = decide(existing.get(rec.id), rec);
+        const result = decide(existing.get(rec.id), existing.get(filteredId(rec.id, rec.timeframe)), rec);
         counts[result]++;
         if (result === 'added' || result === 'updated') {
           await upsertSignal(client, rec);
@@ -206,7 +208,7 @@ async function backfillSignals(list) {
   load();
   for (const rec of list) {
     const at = records.findIndex((r) => r.id === rec.id);
-    const result = decide(records[at], rec);
+    const result = decide(records[at], records.find((r) => r.id === filteredId(rec.id, rec.timeframe)), rec);
     counts[result]++;
     if (result === 'added') records.push(rec);
     if (result === 'updated') records[at] = rec;
@@ -225,39 +227,65 @@ function flushSignals() {
   return pendingIds.size > 0 ? persistToDb() : dbQueue;
 }
 
+// Lý do bot không gửi một tín hiệu (rejectReason), theo thứ tự bộ lọc
+const REJECT_REASONS = {
+  score: 'Dưới ngưỡng điểm',
+  cooldown: 'Trong cooldown',
+  news: 'Trùng giờ ra tin',
+  ai: 'AI từ chối',
+};
+
+// Lý do của tín hiệu không gửi; bản ghi cũ chưa có rejectReason là tín hiệu bị AI từ chối
+function rejectReasonOf(rec) {
+  return rec.sent ? null : rec.rejectReason || 'ai';
+}
+
+// Mã của tín hiệu bị loại có thêm khung: nhiều khung cùng giờ mở nến (vd 15m và 1h lúc 12:00) không giành chung một mã,
+// nhất là với tín hiệu đã gửi (mã không có khung, trùng với mã tín hiệu bổ sung từ backtest)
+const filteredId = (sentId, timeframe) => `${sentId}|${timeframe}`;
+
 /**
- * Ghi nhận một tín hiệu vừa phát (hoặc bị AI từ chối) để theo dõi kết quả TP1/SL
- * @param {object} signal - Tín hiệu đã chấm điểm (có symbol, displayName, aiReview)
- * @param {object} meta - { candleTime, sent: đã qua bộ lọc AI, delivered: Telegram gửi thành công, source: nguồn dữ liệu nến }
- * @returns {object|null} Bản ghi vừa thêm vào dashboard, hoặc bản ghi cũ vừa chuyển từ AI từ chối sang đã gửi;
- *   null nếu không có gì mới (đã có tín hiệu cùng mã, vd khung khác cùng chiều trên nến cùng giờ mở)
+ * Ghi nhận một tín hiệu vừa phát, hoặc bị loại (dưới ngưỡng điểm, cooldown, giờ ra tin, AI từ chối), để theo dõi kết quả
+ * TP1/SL
+ * @param {object} signal - Tín hiệu đã chấm điểm (có symbol, displayName, timeframe, aiReview)
+ * @param {object} meta - { candleTime, sent: đã qua mọi bộ lọc và gửi đi, delivered: Telegram gửi thành công,
+ *   source: nguồn dữ liệu nến, rejectReason: khóa của REJECT_REASONS khi không gửi, rejectDetail: chi tiết lý do }
+ * @returns {object|null} Bản ghi vừa thêm vào dashboard, hoặc bản ghi cũ vừa chuyển từ bị loại sang đã gửi;
+ *   null nếu không có gì mới (đã ghi nhận nến này, hoặc đã có tín hiệu cùng mã, vd khung khác cùng chiều trên nến cùng giờ mở)
  */
-function recordSignal(signal, { candleTime, sent, delivered, source }) {
+function recordSignal(signal, { candleTime, sent, delivered, source, rejectReason = null, rejectDetail = null }) {
   load();
-  const id = `${signal.symbol}|${signal.action}|${candleTime}`;
+  const sentId = `${signal.symbol}|${signal.action}|${candleTime}`;
+  const timeframe = signal.timeframe || CONFIG.timeframe;
+  const signalTime = new Date(candleTime).toISOString();
   const ai = signal.aiReview;
+  // Bot đã ghi nhận đúng nến, khung, chiều này (vd khởi động lại bot thì nến gần nhất được phân tích lại)
+  const same = records.find((r) => r.origin !== 'backtest' && r.symbol === signal.symbol && r.action === signal.action &&
+    r.candleTime === signalTime && (r.timeframe || CONFIG.timeframe) === timeframe);
+  if (!sent && same) return null;
+  // Lần phân tích trước bị loại (vd AI từ chối), nay được duyệt và gửi đi: cập nhật để thống kê tính đúng là đã gửi
+  if (sent && same && !same.sent) {
+    Object.assign(same, {
+      sent: true,
+      delivered: Boolean(delivered),
+      aiMode: ai ? ai.mode : null,
+      aiConfidence: ai ? ai.confidence : null,
+      rejectReason: null,
+      rejectDetail: null,
+    });
+    save([same]);
+    return same;
+  }
+
+  const id = sent ? sentId : filteredId(sentId, timeframe);
   let existing = records.find((r) => r.id === id);
   // Tín hiệu bổ sung từ backtest cùng nến được thay bằng tín hiệu bot thật
   if (existing && existing.origin === 'backtest') {
     records.splice(records.indexOf(existing), 1);
     existing = null;
   }
-  if (existing) {
-    // Cùng nến trước đó bị AI từ chối, nay được duyệt và gửi đi: cập nhật để thống kê tính đúng là đã gửi
-    if (sent && !existing.sent) {
-      Object.assign(existing, {
-        sent: true,
-        delivered: Boolean(delivered),
-        aiMode: ai ? ai.mode : null,
-        aiConfidence: ai ? ai.confidence : null,
-      });
-      save([existing]);
-      return existing;
-    }
-    return null;
-  }
+  if (existing) return null;
 
-  const signalTime = new Date(candleTime).toISOString();
   const rec = {
     id,
     symbol: signal.symbol,
@@ -271,12 +299,14 @@ function recordSignal(signal, { candleTime, sent, delivered, source }) {
     takeProfit2: signal.takeProfit2 || null,
     score: signal.score ?? null,
     candleTime: signalTime,
-    timeframe: signal.timeframe || CONFIG.timeframe,
+    timeframe,
     source: source || null,
     sent,
     delivered: Boolean(delivered),
     aiMode: ai ? ai.mode : null,
     aiConfidence: ai ? ai.confidence : null,
+    rejectReason: sent ? null : rejectReason || 'ai',
+    rejectDetail: sent ? null : rejectDetail,
     status: 'OPEN',
     barsHeld: 0,
     lastCheckedTime: signalTime,
@@ -460,6 +490,8 @@ module.exports = {
   listStoredSignals,
   backfillSignals,
   flushSignals,
+  REJECT_REASONS,
+  rejectReasonOf,
   recordSignal,
   hasOpenSignals,
   updateOpenSignals,

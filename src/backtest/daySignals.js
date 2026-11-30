@@ -5,7 +5,7 @@
  */
 const CONFIG = require('../config');
 const { fetchTradingViewHistory, resolveSymbolSources, timeframeToMs, CANDLE_LIMIT } = require('../services/marketData');
-const { listSignals } = require('../services/signalTracker');
+const { listSignals, rejectReasonOf } = require('../services/signalTracker');
 const { runBacktest, toMarketData, costLabel } = require('./engine');
 const { primaryStrategyName } = require('../tradeOutcome');
 const { dayKey, dayStart, loadCandles } = require('./monthly');
@@ -144,7 +144,7 @@ async function daySignalsFor(symbol, plan, day) {
     }
   }
 
-  // Tín hiệu bot thật đã ghi nhận (gồm cả tín hiệu bị AI từ chối, không gồm tín hiệu bổ sung từ backtest), theo ngày
+  // Tín hiệu bot thật đã ghi nhận (gồm cả tín hiệu bị loại kèm lý do, không gồm tín hiệu bổ sung từ backtest), theo ngày
   // của thời điểm vào lệnh
   const live = listSignals()
     .filter((rec) => rec.origin !== 'backtest' && rec.symbol === symbol && dayKey(Date.parse(rec.candleTime) + timeframeToMs(rec.timeframe || CONFIG.timeframe)) === day)
@@ -158,6 +158,8 @@ async function daySignalsFor(symbol, plan, day) {
       stopLoss: round(rec.stopLoss),
       takeProfit: round(rec.takeProfit),
       sent: rec.sent,
+      rejectReason: rejectReasonOf(rec),
+      rejectDetail: rec.rejectDetail || null,
       status: rec.status,
       r: rec.r != null ? round(rec.r) : null,
     }))
