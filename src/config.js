@@ -22,6 +22,12 @@ function parseList(raw) {
   return raw.split(',').map((s) => s.trim()).filter(Boolean);
 }
 
+// Số không âm từ biến môi trường; bỏ trống hoặc không hợp lệ thì dùng giá trị mặc định
+function parseNonNegative(raw, fallback) {
+  const value = parseFloat(raw);
+  return raw != null && raw.trim() !== '' && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
 const rawSymbols = process.env.SYMBOLS || process.env.SYMBOL || 'XAU/USD';
 const timeframe = process.env.TIMEFRAME || '15m';
 
@@ -84,6 +90,10 @@ const CONFIG = {
   riskRewardMin: 1.5,
   atrMultiplierSl: 1.5,
   atrMultiplierTp: 3.0,
+  // SL đuổi theo giá của Donchian và Supertrend trên Vàng (crypto giữ SL cố định): SL cách giá tốt nhất từ lúc vào lệnh
+  // N x ATR (ATR lúc vào lệnh), chỉ dời theo hướng có lợi, TP1 giữ nguyên. Bot thật dời SL mỗi 15 phút, backtest dời khi
+  // nến khung của lệnh đóng. 0 = tắt
+  trailingStopAtr: parseNonNegative(process.env.TRAILING_STOP_ATR, 2),
 
   // Theo dõi kết quả tín hiệu & Dashboard thống kê
   signalDbPath: process.env.SIGNAL_DB_PATH || path.join(__dirname, '..', 'data', 'signals.json'),

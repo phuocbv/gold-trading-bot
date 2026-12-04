@@ -7,7 +7,7 @@ const { EMA, ATR } = require('technicalindicators');
 const CONFIG = require('../config');
 const { evaluateAllStrategies } = require('../strategies');
 const { getMinScore, SignalCooldown } = require('../signalFilter');
-const { checkCandleHit, rMultiple, primaryStrategyName } = require('../tradeOutcome');
+const { checkCandleHit, hitPrice, rMultiple, trailStop, resultOf, primaryStrategyName } = require('../tradeOutcome');
 const { CANDLE_LIMIT, timeframeToMs, resolveSymbolSources } = require('../services/marketData');
 
 // Tiêu chí "đạt chuẩn" (đặt trước khi xem kết quả): lãi ròng ở cả giai đoạn đầu và sau,
@@ -21,7 +21,8 @@ const DEFAULT_BARS = { '15m': 6000, '30m': 10000, '1h': 11000, '2h': 8000, '4h':
 // (2: thêm danh sách lệnh của từng phương pháp để dashboard lọc theo khoảng thời gian)
 const REPORT_VERSION = 2;
 const TRADE_LOG_FIELDS = ['entryMinute', 'side', 'outcome', 'netR'];
-const OUTCOME_CODE = { TP: 1, SL: -1, EXPIRED: 0 };
+// TSL: chạm SL đã dời (SL đuổi theo giá), lãi hay lỗ xem theo R
+const OUTCOME_CODE = { TP: 1, SL: -1, EXPIRED: 0, TSL: 2 };
 
 /**
  * Chi phí mỗi lệnh quy về đơn vị giá: Vàng spread $0.35/oz, Crypto phí 0.1% x 2 chiều
@@ -50,21 +51,29 @@ function toMarketData(candles, { hasRealDelta = false, isCrypto = false } = {}) 
 }
 
 /**
- * Kết quả một lệnh: chạm TP1, chạm SL, hoặc hết hạn sau `horizon` nến thì chốt theo giá đóng cửa
+ * Kết quả một lệnh: chạm TP1, chạm SL, hoặc hết hạn sau `horizon` nến thì chốt theo giá đóng cửa.
+ * Lệnh có SL đuổi theo giá (trailDistance): mỗi nến đóng mà chưa chạm SL/TP1 thì dời SL theo giá tốt nhất từ lúc vào lệnh;
+ * giá đóng cửa đã vượt qua SL mới thì thoát ở giá đóng cửa (kết quả 'TSL'). Bot thật dời SL mỗi 15 phút theo nến 15m.
+ * Trả về cả SL hiện tại và giá tốt nhất để lệnh còn mở được bot tiếp tục theo dõi đúng chỗ
  */
 function simulate(candles, index, signal, horizon) {
+  const trade = { ...signal, initialStopLoss: signal.stopLoss };
   const lastIndex = Math.min(candles.length - 1, index + horizon);
+  const result = (outcome, exitPrice, exit, extra = {}) => ({
+    outcome, r: rMultiple(trade, exitPrice), exitPrice, exit, stopLoss: trade.stopLoss, bestPrice: trade.bestPrice ?? null, ...extra,
+  });
   for (let j = index + 1; j <= lastIndex; j++) {
-    const hit = checkCandleHit(signal, candles[j]);
-    if (hit) return { outcome: hit, r: rMultiple(signal, hit === 'SL' ? signal.stopLoss : signal.takeProfit), exit: j };
+    const hit = checkCandleHit(trade, candles[j]);
+    if (hit) return result(hit, hitPrice(trade, hit), j);
+    if (trailStop(trade, candles[j])) return result('TSL', candles[j].close, j);
   }
   // open: hết dữ liệu trước khi đủ horizon, lệnh còn đang mở và R chỉ là tạm tính
-  return { outcome: 'EXPIRED', r: rMultiple(signal, candles[lastIndex].close), open: lastIndex < index + horizon, exit: lastIndex };
+  return result('EXPIRED', candles[lastIndex].close, lastIndex, { open: lastIndex < index + horizon });
 }
 
 function toTrade(candles, index, signal, { symbol, horizon, spread }) {
   const risk = Math.abs(signal.entry - signal.stopLoss);
-  const { outcome, r, open = false, exit } = simulate(candles, index, signal, horizon);
+  const { outcome, r, open = false, exit, exitPrice, stopLoss, bestPrice } = simulate(candles, index, signal, horizon);
   return {
     index,
     time: candles[index].date.getTime(),
@@ -74,13 +83,17 @@ function toTrade(candles, index, signal, { symbol, horizon, spread }) {
     entry: signal.entry,
     stopLoss: signal.stopLoss,
     takeProfit: signal.takeProfit,
+    // SL đuổi theo giá: khoảng cách, SL và giá tốt nhất lúc thoát lệnh (hoặc tới nến cuối nếu lệnh còn mở)
+    trailDistance: signal.trailDistance || null,
+    currentStopLoss: stopLoss,
+    bestPrice,
     outcome,
     open,
     // Thời điểm mở của nến chạm TP1/SL (hoặc nến cuối khi hết hạn / hết dữ liệu), số nến đã giữ lệnh và giá thoát
     // (lệnh còn mở: giá đóng cửa nến cuối), giống cách bot thật theo dõi lệnh
     exitTime: candles[exit].date.getTime(),
     bars: exit - index,
-    exitPrice: outcome === 'SL' ? signal.stopLoss : outcome === 'TP' ? signal.takeProfit : candles[exit].close,
+    exitPrice,
     r,
     net: r - tradeCost(symbol, signal.entry, spread) / risk,
   };
@@ -145,8 +158,9 @@ const round = (v, d = 3) => (v == null || !Number.isFinite(v) ? null : +v.toFixe
 function summarize(allTrades, splitIndex) {
   // Lệnh còn mở ở cuối dữ liệu chưa có kết quả (R chỉ là tạm tính) nên không tính vào thống kê
   const trades = allTrades.filter((t) => !t.open);
-  const wins = trades.filter((t) => t.outcome === 'TP').length;
-  const losses = trades.filter((t) => t.outcome === 'SL').length;
+  // Thắng: chạm TP1 hoặc chạm SL đã dời mà có lãi; thua: chạm SL hoặc SL đã dời mà lỗ
+  const wins = trades.filter((t) => resultOf(t.outcome, t.net) === 1).length;
+  const losses = trades.filter((t) => resultOf(t.outcome, t.net) === -1).length;
   let cum = 0, peak = 0, maxDrawdown = 0, gain = 0, loss = 0;
   for (const t of trades) {
     cum += t.net;
@@ -163,6 +177,8 @@ function summarize(allTrades, splitIndex) {
     wins,
     losses,
     expired: trades.length - wins - losses,
+    // Số lệnh đóng ở SL đã dời (đã tính trong wins/losses theo lãi/lỗ)
+    trailed: trades.filter((t) => t.outcome === 'TSL').length,
     winRate: wins + losses > 0 ? round(wins / (wins + losses), 4) : null,
     avgR: round(avg(trades, 'r')),
     avgNet: round(avg(trades)),
@@ -178,7 +194,8 @@ function summarize(allTrades, splitIndex) {
 
 /**
  * Danh sách lệnh đã đóng dạng gọn (theo TRADE_LOG_FIELDS) để dashboard tính lại thống kê theo khoảng thời gian:
- * [phút vào lệnh (Unix ms / 60000, lúc nến tín hiệu đóng), chiều (1 MUA, -1 BÁN), kết quả (1 TP, -1 SL, 0 hết hạn), R sau chi phí]
+ * [phút vào lệnh (Unix ms / 60000, lúc nến tín hiệu đóng), chiều (1 MUA, -1 BÁN), kết quả (1 TP, -1 SL, 0 hết hạn,
+ * 2 chạm SL đã dời), R sau chi phí]
  */
 function tradeLog(trades, timeframe) {
   const windowMs = timeframeToMs(timeframe);
@@ -198,10 +215,11 @@ function mulberry32(seed) {
 }
 
 /**
- * Đối chứng: vào lệnh ở các nến ngẫu nhiên theo chiều EMA200, SL 1.5 ATR / TP 2R, cùng số lệnh và cùng chi phí.
+ * Đối chứng: vào lệnh ở các nến ngẫu nhiên theo chiều EMA200, SL 1.5 ATR / TP 2R, cùng số lệnh và cùng chi phí; phương
+ * pháp dùng SL đuổi theo giá thì lệnh ngẫu nhiên cũng dời SL cùng cách (trailAtr x ATR) để chỉ so sánh điểm vào lệnh.
  * Trả về p = tỉ lệ lần ngẫu nhiên đạt R/lệnh >= kết quả thật (p nhỏ = khó là may mắn).
  */
-function randomControl({ symbol, candles, timeframe, count, realAvgNet, horizon = CONFIG.signalTrackHorizonBars, spread = null, warmup = CANDLE_LIMIT - 1, seeds = RANDOM_SEEDS }) {
+function randomControl({ symbol, candles, timeframe, count, realAvgNet, horizon = CONFIG.signalTrackHorizonBars, spread = null, warmup = CANDLE_LIMIT - 1, seeds = RANDOM_SEEDS, trailAtr = 0 }) {
   if (!count) return { p: null, randomAvgNet: null };
   const closes = candles.map((c) => c.close);
   const emaRaw = EMA.calculate({ period: 200, values: closes });
@@ -229,6 +247,7 @@ function randomControl({ symbol, candles, timeframe, count, realAvgNet, horizon 
       const risk = 1.5 * atrAt(i);
       const entry = candles[i].close;
       const signal = { strategy: 'Random', action, entry, stopLoss: entry - d * risk, takeProfit: entry + d * 2 * risk };
+      if (trailAtr > 0) signal.trailDistance = trailAtr * atrAt(i);
       trades.push(toTrade(candles, i, signal, { symbol, horizon, spread }));
     }
     results.push(avg(trades.filter((t) => !t.open)));

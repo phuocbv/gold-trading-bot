@@ -55,10 +55,12 @@ function getStrategyPlan(plan = null) {
 
 /**
  * Chữ ký của kế hoạch chạy (khung -> tên chiến lược), lưu vào báo cáo backtest để biết báo cáo
- * được tạo theo cấu hình STRATEGIES nào
+ * được tạo theo cấu hình STRATEGIES nào. Phương pháp dùng SL đuổi theo giá có thêm hậu tố "~trail<N ATR>" để đổi
+ * TRAILING_STOP_ATR cũng làm báo cáo được tạo lại
  */
 function planSignature(plan = getStrategyPlan()) {
-  return JSON.stringify([...plan].map(([tf, list]) => [tf, list.map((s) => s.key)]));
+  const name = (s) => (s.trailingStop ? `${s.key}~trail${CONFIG.trailingStopAtr}` : s.key);
+  return JSON.stringify([...plan].map(([tf, list]) => [tf, list.map(name)]));
 }
 
 /**

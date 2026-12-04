@@ -418,7 +418,7 @@ class BaseStrategy {
    * Đóng gói tín hiệu: loại lệnh có R:R TP1 dưới ngưỡng, ghi nhãn R:R thật và chấm điểm.
    * Chiến lược đảo chiều yêu cầu R:R >= CONFIG.riskRewardMin; chiến lược xu hướng tối thiểu 1:1.
    */
-  buildSignal({ action, entry, stopLoss, takeProfit, takeProfit2, indicators }, ind) {
+  buildSignal({ action, entry, stopLoss, takeProfit, takeProfit2, trailDistance, indicators }, ind) {
     const risk = Math.abs(entry - stopLoss);
     if (!risk) return null;
 
@@ -443,6 +443,8 @@ class BaseStrategy {
       stopLoss,
       takeProfit,
       takeProfit2,
+      // SL đuổi theo giá: khoảng cách từ giá tốt nhất tới SL (đơn vị giá), không có thì SL cố định
+      ...(trailDistance > 0 ? { trailDistance } : {}),
       rrRatio,
       indicators,
     };

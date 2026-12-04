@@ -26,6 +26,7 @@ Hệ thống tự động phân tích thị trường Vàng (XAU/USD) & Crypto (
 - Hỗ trợ chế độ kiểm tra nhanh 1 lần: `node bot.js --once`.
 - Theo dõi kết quả tín hiệu (tab **Tín hiệu thực tế**): mỗi phút (`SIGNAL_UPDATE_CRON`), khi còn lệnh đang mở bot tải nến của khung nhỏ nhất đang chạy (vd 15m), kể cả nến chưa đóng, để cập nhật lãi/lỗ tạm tính và đóng lệnh ngay khi giá chạm TP1/SL, cho cả lệnh khung 1h/2h/4h/1D; thị trường nghỉ thì giãn ra 15 phút. Số nến theo dõi và hết hạn (`SIGNAL_TRACK_HORIZON_BARS`) vẫn tính theo nến khung của lệnh. So với backtest (chấm bằng nến khung của lệnh) chỉ khác khi một nến khung lớn chạm cả TP1 lẫn SL: backtest tính SL, bot thật tính theo mức chạm trước.
 - Tín hiệu bot loại cũng được lưu và theo dõi TP1/SL như lệnh thường, kèm lý do (`rejectReason`, chi tiết ở `rejectDetail`): dưới ngưỡng điểm (`score`), trong cooldown (`cooldown`), trùng giờ ra tin (`news`), AI từ chối (`ai`, kèm nhận xét của AI). Mỗi lý do ghi tối đa một lần trong `SIGNAL_COOLDOWN_BARS` nến cùng chiều để một setup kéo dài không bị ghi ở mọi nến. Dashboard lọc theo từng loại ở bộ lọc **Tín hiệu** (mặc định chỉ lệnh đã gửi) và hiện cột **Lý do loại**.
+- **SL đuổi theo giá** cho Donchian Breakout và Supertrend trên Vàng (`TRAILING_STOP_ATR`, mặc định 2, `0` = tắt; ETH/crypto giữ SL cố định vì trên ETH backtest SL đuổi 2 ATR kém hơn ở 4h và 1D): vào lệnh với SL 1,5 ATR và TP1 2R như cũ; mỗi khi một nến 15m đóng (mỗi 15 phút), bot dời SL tới cách giá tốt nhất từ lúc vào lệnh (đỉnh với lệnh MUA, đáy với lệnh BÁN) 2 ATR (ATR lúc vào lệnh), chỉ dời theo hướng có lợi, TP1 giữ nguyên. Giá đóng cửa nến 15m đã vượt qua SL mới thì đóng lệnh ở giá đóng cửa. Lệnh đóng ở SL đã dời có trạng thái **Chạm SL dời** (`TSL`), tính thắng nếu có lãi, thua nếu lỗ; R vẫn tính theo SL ban đầu. Tin Telegram của tín hiệu ghi rõ khoảng cách SL đuổi, và bot nhắn **DỜI SL** (vào đúng các nhóm đã nhận tín hiệu) mỗi khi SL dời thêm từ 0,5R trở lên so với lần báo trước. Có phương pháp dùng SL đuổi thì bot luôn theo dõi lệnh mở bằng nến 15m, kể cả khi `STRATEGIES` không có khung 15m. Lệnh đã mở trước khi bật tính năng giữ SL cố định. Backtest (báo cáo, theo tháng, theo ngày) dời SL khi nến khung của lệnh đóng; thử trên dữ liệu 15m Binance XAUUSDT 12/2025-12/2026, dời mỗi 15 phút cho kết quả gần như nhau (Donchian 2h +0,50R so với +0,51R/lệnh, 4h bằng nhau; khung 1D mới có 13 lệnh nên chưa so được). Kết quả backtest Vàng, SL đuổi 2 ATR so với SL cố định: Donchian 2h +0,39 → +0,42R/lệnh (PF 1,73 → 2,14), 4h +0,35 → +0,31R (PF 1,63 → 1,83, sụt giảm tối đa 10,1 → 6,4R), 1D +0,25 → +0,27R (PF 1,43 → 1,66), Supertrend 1D +0,39 → +0,41R (PF 1,74 → 2,02); số lệnh mất trọn 1R giảm từ khoảng 55% còn khoảng 20%.
 
 ### 3. Chạy Nhiều Khung Thời Gian & Báo Cáo Backtest:
 - Mỗi phương pháp chạy ở khung riêng qua biến `STRATEGIES` (vd: `donchian-55@4h`). Mặc định: 6 phương pháp cũ ở `TIMEFRAME` (15m, đã tắt Order Flow), **Donchian Breakout (Turtle 55 + EMA200)** ở khung 1h, 2h, 4h, 1D và **Supertrend (10,3 + EMA200)** ở khung 1D.
@@ -47,7 +48,7 @@ DATABASE_URL=postgres://user:password@host:5432/dbname?sslmode=require
 
 | Bảng | Nội dung |
 | --- | --- |
-| `signals` | Tín hiệu bot đã phát hoặc đã loại (kèm lý do trong `data.rejectReason`) và kết quả TP1/SL/hết hạn; cột `data` là bản ghi đầy đủ, `r_multiple` là R của lệnh đã đóng, `origin` là `'bot'` (bot thật) hoặc `'backtest'` (bổ sung bằng `npm run backtest:day`) |
+| `signals` | Tín hiệu bot đã phát hoặc đã loại (kèm lý do trong `data.rejectReason`) và kết quả: `status` là `'TP'`, `'SL'`, `'TSL'` (chạm SL đã dời), `'EXPIRED'` hoặc `'OPEN'`; cột `data` là bản ghi đầy đủ (lệnh có SL đuổi: `stopLoss` là SL hiện tại, `initialStopLoss` là SL lúc vào lệnh), `r_multiple` là R của lệnh đã đóng (theo SL ban đầu), `origin` là `'bot'` (bot thật) hoặc `'backtest'` (bổ sung bằng `npm run backtest:day`) |
 | `backtest_runs` | Mỗi lần tạo báo cáo backtest là một bản riêng, không ghi đè: `kind = 'report'` tổng hợp, `'monthly'` theo tháng của `year`, `'day'` kết quả `npm run backtest:day` (mỗi ngày mỗi tài sản một dòng, chạy lại thì thay bằng lần mới nhất; ngày ở `payload->>'day'`) |
 | `backtest_trades` | Từng lệnh backtest của báo cáo tổng hợp, cộng dồn qua các lần chạy nên giữ được cả giai đoạn TradingView ẩn danh không còn trả về (15m chỉ ~2 tháng gần nhất) |
 
@@ -57,10 +58,10 @@ DATABASE_URL=postgres://user:password@host:5432/dbname?sslmode=require
 - Ví dụ thống kê trực tiếp bằng SQL:
 
 ```sql
--- Tín hiệu bot thật đã gửi theo tháng (giờ VN) và phương pháp: số lệnh đã đóng, tỉ lệ thắng TP1 / (TP1 + SL), tổng R
+-- Tín hiệu bot thật đã gửi theo tháng (giờ VN) và phương pháp: số lệnh đã đóng, tỉ lệ thắng (TP1 hoặc SL dời có lãi) / (thắng + thua), tổng R
 -- (bỏ "AND origin = 'bot'" để tính cả tín hiệu bổ sung từ backtest)
 SELECT date_trunc('month', candle_time AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS month, strategy, count(*) AS trades,
-       round(avg((status = 'TP')::int) FILTER (WHERE status IN ('TP', 'SL')) * 100) AS win_pct,
+       round(avg((status = 'TP' OR (status = 'TSL' AND r_multiple > 0))::int) FILTER (WHERE status IN ('TP', 'SL', 'TSL')) * 100) AS win_pct,
        round(sum(r_multiple)::numeric, 2) AS total_r
 FROM signals WHERE sent AND status <> 'OPEN' AND origin = 'bot' GROUP BY 1, 2 ORDER BY 1 DESC, 2;
 

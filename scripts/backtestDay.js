@@ -18,9 +18,10 @@ const { dayKey } = require('../src/backtest/monthly');
 const { saveDayChecks } = require('../src/backtest/store');
 const { loadStoredSignals, backfillSignals, REJECT_REASONS, signalId } = require('../src/services/signalTracker');
 const { dbEnabled, closeDb } = require('../src/services/db');
+const { timeframeToMs } = require('../src/services/marketData');
 
 const ACTION_LABELS = { BUY: 'MUA', SELL: 'BÁN' };
-const OUTCOME_LABELS = { TP: 'TP1', SL: 'SL', EXPIRED: 'hết hạn' };
+const OUTCOME_LABELS = { TP: 'TP1', SL: 'SL', TSL: 'SL dời', EXPIRED: 'hết hạn' };
 const WEEKDAYS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 const timeFmt = new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' });
 // 'DD/MM HH:MM' theo giờ VN
@@ -63,7 +64,15 @@ function toSignalRecords(res) {
     alliedStrategies: s.allies,
     action: s.action,
     entry: s.entry,
-    stopLoss: s.stopLoss,
+    // SL đuổi theo giá: stopLoss là SL hiện tại (bot tiếp tục dời từ giá tốt nhất), 1R tính theo SL ban đầu;
+    // fineCheckedUntil = hết nến cuối đã xét để bot chấm tiếp bằng nến 15m từ đó, không chấm lại đoạn trước lúc SL được dời
+    stopLoss: s.trailDistance ? s.currentStopLoss : s.stopLoss,
+    ...(s.trailDistance ? {
+      initialStopLoss: s.stopLoss,
+      trailDistance: s.trailDistance,
+      bestPrice: s.bestPrice,
+      fineCheckedUntil: new Date(Date.parse(s.exitTime) + timeframeToMs(t.timeframe)).toISOString(),
+    } : {}),
     takeProfit: s.takeProfit,
     takeProfit2: null,
     score: s.score ?? null,

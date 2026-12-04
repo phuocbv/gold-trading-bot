@@ -4,15 +4,18 @@ const { evaluateAllStrategies, strategies, registry, getStrategyPlan } = require
 const { primaryStrategyName } = require('./tradeOutcome');
 const { getMinScore, SignalCooldown } = require('./signalFilter');
 const { validateTradeSignal, generateMarketDigest } = require('./ai/geminiAnalyzer');
-const { sendTradeAlert, sendMarketDigest } = require('./services/telegram');
+const { sendTradeAlert, sendStopUpdate, sendMarketDigest } = require('./services/telegram');
 const signalTracker = require('./services/signalTracker');
 const { getNewsBlackout, describeEvent } = require('./services/newsCalendar');
 
 // Kế hoạch chạy: khung thời gian -> các chiến lược (cấu hình STRATEGIES)
 const strategyPlan = getStrategyPlan();
 // Khung nhỏ nhất đang quét: nến của khung này (cả nến đang chạy) dùng để cập nhật lãi/lỗ và TP1/SL của mọi lệnh đang mở,
-// không chờ nến khung của lệnh đóng
-const trackingTimeframe = [...strategyPlan.keys()].sort((a, b) => timeframeToMs(a) - timeframeToMs(b))[0];
+// không chờ nến khung của lệnh đóng. Có phương pháp dùng SL đuổi theo giá thì khung theo dõi không lớn hơn 15m để dời SL
+// mỗi 15 phút (vd: chỉ chạy Donchian từ 1h trở lên thì lệnh mở vẫn được theo dõi bằng nến 15m)
+const hasTrailingStop = [...strategyPlan.values()].some((list) => list.some((s) => s.trailingStop));
+const trackingTimeframe = [...strategyPlan.keys(), ...(hasTrailingStop ? ['15m'] : [])]
+  .sort((a, b) => timeframeToMs(a) - timeframeToMs(b))[0];
 
 // Phương pháp gửi vào nhóm Telegram dashboard (TELEGRAM_DASHBOARD_STRATEGIES), so theo tên phương pháp chính và khung
 // của lệnh như bộ lọc trên dashboard; null = mọi phương pháp
@@ -312,14 +315,28 @@ function shortTime(t) {
 function trackOpenSignals(symbol, timeframe, rawData, marketData) {
   const tracking = timeframe === trackingTimeframe;
   const forming = rawData.candles.length > marketData.candles.length ? rawData.candles[rawData.candles.length - 1] : null;
-  runSafely('SignalTracker', () => signalTracker.updateOpenSignals(symbol, marketData.candles, {
+  const moves = runSafely('SignalTracker', () => signalTracker.updateOpenSignals(symbol, marketData.candles, {
     source: marketData.source,
     isFallback: marketData.isFallback,
     timeframe,
     finer: tracking,
     forming: tracking ? forming : null,
-  }));
+  }), []);
+  for (const move of moves || []) notifyStopMove(move);
   return forming;
+}
+
+/**
+ * Báo Telegram lệnh vừa dời SL đuổi theo giá, vào đúng các nhóm đã nhận tín hiệu đó (không chặn lượt cập nhật)
+ */
+function notifyStopMove({ rec, previousStopLoss }) {
+  console.log(`🔒 [SignalTracker] ${rec.displayName} ${rec.action} (${rec.strategy} ${rec.timeframe}) dời SL ${previousStopLoss.toFixed(2)} -> ${rec.stopLoss.toFixed(2)}`);
+  (async () => {
+    if (rec.delivered) await sendStopUpdate(rec, previousStopLoss);
+    if (CONFIG.telegramDashboardChatId && sendsToDashboardGroup(rec)) {
+      await sendStopUpdate(rec, previousStopLoss, { chatId: CONFIG.telegramDashboardChatId });
+    }
+  })().catch((err) => console.error('❌ [Telegram] Không gửi được tin dời SL:', err.message));
 }
 
 // Thị trường nghỉ (cuối tuần, ngày lễ): tạm thưa lịch cập nhật lệnh đang mở của tài sản đó để không tải dữ liệu mỗi phút

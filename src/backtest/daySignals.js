@@ -99,6 +99,9 @@ async function daySignalsFor(symbol, plan, day) {
         entry: round(t.entry),
         stopLoss: round(t.stopLoss),
         takeProfit: round(t.takeProfit),
+        // SL đuổi theo giá: khoảng cách, SL và giá tốt nhất lúc thoát lệnh (lệnh còn mở: tới nến cuối)
+        // (làm tròn như stopLoss để SL chưa dời vẫn bằng đúng SL ban đầu)
+        ...(t.trailDistance ? { trailDistance: t.trailDistance, currentStopLoss: round(t.currentStopLoss), bestPrice: round(t.bestPrice ?? t.entry) } : {}),
         outcome: t.outcome,
         open: t.open,
         exitTime: new Date(t.exitTime).toISOString(),
@@ -155,7 +158,7 @@ async function daySignalsFor(symbol, plan, day) {
       action: rec.action,
       score: rec.score,
       entry: round(rec.entry),
-      stopLoss: round(rec.stopLoss),
+      stopLoss: round(rec.initialStopLoss ?? rec.stopLoss),
       takeProfit: round(rec.takeProfit),
       sent: rec.sent,
       rejectReason: rejectReasonOf(rec),
