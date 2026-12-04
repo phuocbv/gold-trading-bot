@@ -1,11 +1,16 @@
 const CONFIG = require('../config');
-const { checkCandleHit, rMultiple, primaryStrategyName } = require('../tradeOutcome');
+const { checkCandleHit, hitPrice, rMultiple, trailStop, primaryStrategyName } = require('../tradeOutcome');
 const { resolveSymbolSources, timeframeToMs } = require('./marketData');
 const { readJson, writeJson } = require('./jsonStore');
 const { dbEnabled, query, withTransaction } = require('./db');
 
 // Danh sách tín hiệu đã ghi nhận, đọc từ file JSON ở lần dùng đầu tiên (có Postgres thì gộp thêm khi khởi động)
 let records = null;
+
+// SL đuổi theo giá: dời SL khi mỗi nến 15m đóng (mốc :00, :15, :30, :45), báo Telegram khi SL đã dời thêm ít nhất 0.5R
+// kể từ lần báo trước
+const TRAIL_UPDATE_MS = 15 * 60 * 1000;
+const TRAIL_NOTIFY_STEP_R = 0.5;
 
 function load() {
   if (!records) {
@@ -267,6 +272,14 @@ function recordSignal(signal, { candleTime, sent, delivered, source }) {
     action: signal.action,
     entry: signal.entry,
     stopLoss: signal.stopLoss,
+    // SL đuổi theo giá: stopLoss là SL hiện tại, initialStopLoss là SL lúc vào lệnh (1R), bestPrice là giá tốt nhất từ lúc
+    // vào lệnh, notifiedStopLoss là SL đã báo qua Telegram gần nhất
+    ...(signal.trailDistance ? {
+      initialStopLoss: signal.stopLoss,
+      trailDistance: signal.trailDistance,
+      bestPrice: signal.entry,
+      notifiedStopLoss: signal.stopLoss,
+    } : {}),
     takeProfit: signal.takeProfit,
     takeProfit2: signal.takeProfit2 || null,
     score: signal.score ?? null,
@@ -311,8 +324,27 @@ function setPrice(rec, price, at) {
 // Chạm TP1/SL thì đóng lệnh ngay tại mức đó (cùng nến chạm cả hai tính SL), không thì cập nhật giá tạm tính
 function checkFiner(rec, candle, closedAt) {
   const hit = checkCandleHit(rec, candle);
-  if (hit) closeTrade(rec, hit, hit === 'SL' ? rec.stopLoss : rec.takeProfit, candle.date);
+  if (hit) closeTrade(rec, hit, hitPrice(rec, hit), candle.date);
   else setPrice(rec, candle.close, closedAt);
+}
+
+/**
+ * Dời SL đuổi theo giá sau một nến đã đóng (lệnh còn mở): giá đóng cửa đã vượt SL mới thì đóng lệnh ở giá đóng cửa.
+ * SL dời thêm từ TRAIL_NOTIFY_STEP_R trở lên so với lần báo trước (lệnh bot thật đã gửi) thì thêm vào `moves` để báo Telegram
+ */
+function applyTrailing(rec, candle, moveStop, moves) {
+  const before = rec.stopLoss;
+  if (trailStop(rec, candle, moveStop)) {
+    closeTrade(rec, 'TSL', candle.close, candle.date);
+    return;
+  }
+  if (rec.stopLoss === before) return;
+  const risk = Math.abs(rec.entry - rec.initialStopLoss);
+  const notified = rec.notifiedStopLoss ?? rec.initialStopLoss;
+  if (rec.sent && rec.origin !== 'backtest' && Math.abs(rec.stopLoss - notified) >= TRAIL_NOTIFY_STEP_R * risk) {
+    moves.push({ rec: { ...rec }, previousStopLoss: notified });
+    rec.notifiedStopLoss = rec.stopLoss;
+  }
 }
 
 /**
@@ -329,10 +361,13 @@ function checkFiner(rec, candle, closedAt) {
  * @param {Array<object>} candles - Chỉ gồm các nến đã đóng, cũ nhất -> mới nhất
  * @param {object} [feed] - { source: marketData.source, isFallback: nến từ nguồn dự phòng, timeframe: khung của các nến, now,
  *   finer: dùng các nến này cho cả lệnh khung lớn hơn, forming: nến đang chạy (chưa đóng) }
+ * @returns {Array<{rec: object, previousStopLoss: number}>} Lệnh vừa dời SL đuổi theo giá đủ xa để báo Telegram
+ *   (rec là bản sao lúc dời SL)
  */
 function updateOpenSignals(symbol, candles, { source, isFallback = true, timeframe = CONFIG.timeframe, now = Date.now(), finer = false, forming = null } = {}) {
   load();
   const changed = new Set();
+  const moves = [];
   const tfMs = timeframeToMs(timeframe);
 
   for (const rec of records) {
@@ -340,7 +375,7 @@ function updateOpenSignals(symbol, candles, { source, isFallback = true, timefra
     const recTf = rec.timeframe || CONFIG.timeframe;
     const recTfMs = timeframeToMs(recTf);
     if (recTf !== timeframe) {
-      if (finer && recTfMs > tfMs) checkFinerCandles(rec, candles, forming, { source, isFallback, tfMs, recTfMs, now }, changed);
+      if (finer && recTfMs > tfMs) checkFinerCandles(rec, candles, forming, { source, isFallback, tfMs, recTfMs, now }, changed, moves);
       continue;
     }
     if (isFallback && rec.source && source && feedKey(rec.source) !== feedKey(source)) {
@@ -366,9 +401,22 @@ function updateOpenSignals(symbol, candles, { source, isFallback = true, timefra
       setPrice(rec, candle.close, time + tfMs);
       changed.add(rec);
 
-      const hit = checkCandleHit(rec, candle);
-      if (hit || rec.barsHeld >= CONFIG.signalTrackHorizonBars) {
-        closeTrade(rec, hit || 'EXPIRED', hit === 'SL' ? rec.stopLoss : hit === 'TP' ? rec.takeProfit : candle.close, time);
+      // Lệnh có SL đuổi theo giá: nến đã được chấm (một phần) bằng nến khung nhỏ thì không chấm lại bằng nến khung của lệnh,
+      // vì đáy/đỉnh của nến lớn có thể xảy ra trước lúc SL được dời. Chưa có nến khung nhỏ (vd: bot vừa chạy lại, mất nguồn)
+      // thì chấm bằng nến khung của lệnh và dời SL khi nến đóng như backtest
+      const fineCovered = rec.trailDistance && (Date.parse(rec.fineCheckedUntil) || 0) > time;
+      const hit = fineCovered ? null : checkCandleHit(rec, candle);
+      if (hit) {
+        closeTrade(rec, hit, hitPrice(rec, hit), time);
+        break;
+      }
+      if (rec.trailDistance && !fineCovered) {
+        applyTrailing(rec, candle, true, moves);
+        rec.fineCheckedUntil = new Date(time + tfMs).toISOString();
+        if (rec.status !== 'OPEN') break;
+      }
+      if (rec.barsHeld >= CONFIG.signalTrackHorizonBars) {
+        closeTrade(rec, 'EXPIRED', candle.close, time);
         break;
       }
     }
@@ -384,21 +432,27 @@ function updateOpenSignals(symbol, candles, { source, isFallback = true, timefra
   // Không có gì đổi nhưng còn bản ghi chưa lưu được vào Postgres: thử lại mỗi lượt quét
   else if (pendingIds.size > 0 || (dbEnabled() && !dbSynced)) persistToDb();
   else pullIfDue();
+  return moves;
 }
 
 /**
  * Chấm sớm một lệnh khung lớn bằng nến khung nhỏ hơn (đã đóng và đang chạy) từ chỗ chưa kiểm tra: sau phần đã chấm bằng
- * nến khung của lệnh (lastCheckedTime) và phần đã chấm bằng nến khung nhỏ trước đó (fineCheckedUntil)
+ * nến khung của lệnh (lastCheckedTime) và phần đã chấm bằng nến khung nhỏ trước đó (fineCheckedUntil).
+ * Lệnh có SL đuổi theo giá chấm liên tục bằng nến khung nhỏ từ lúc vào lệnh (không chờ nến khung của lệnh) và dời SL
+ * khi mỗi nến 15m đóng
  */
-function checkFinerCandles(rec, candles, forming, { source, isFallback, tfMs, recTfMs, now }, changed) {
+function checkFinerCandles(rec, candles, forming, { source, isFallback, tfMs, recTfMs, now }, changed, moves) {
   // Chỉ dùng nến cùng luồng giá với lệnh; mất nguồn chính thì để phần chấm theo khung của lệnh xử lý như trước
   if (isFallback && rec.source && source && feedKey(rec.source) !== feedKey(source)) return;
-  const from = Math.max(Date.parse(rec.lastCheckedTime) + recTfMs, Date.parse(rec.fineCheckedUntil) || 0);
+  const from = rec.trailDistance
+    ? Date.parse(rec.fineCheckedUntil) || Date.parse(rec.candleTime) + recTfMs
+    : Math.max(Date.parse(rec.lastCheckedTime) + recTfMs, Date.parse(rec.fineCheckedUntil) || 0);
   for (const candle of candles) {
     const time = new Date(candle.date).getTime();
     if (time < from) continue;
     rec.fineCheckedUntil = new Date(time + tfMs).toISOString();
     checkFiner(rec, candle, time + tfMs);
+    if (rec.status === 'OPEN' && rec.trailDistance) applyTrailing(rec, candle, (time + tfMs) % TRAIL_UPDATE_MS === 0, moves);
     changed.add(rec);
     if (rec.status !== 'OPEN') return;
   }

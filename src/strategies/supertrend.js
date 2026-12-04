@@ -1,11 +1,14 @@
 const { ATR } = require('technicalindicators');
 const BaseStrategy = require('./baseStrategy');
+const CONFIG = require('../config');
 
 /**
  * Supertrend (công thức ta.supertrend của TradingView) đổi chiều, thuận xu hướng dài hạn EMA200.
  * Backtest Vàng khung ngày 1990-2026 (trừ spread $0.35): lãi ở cả 5 giai đoạn thị trường (giảm 1990s, tăng 2000s,
  * giảm 2011-2015, đi ngang 2016-2019, tăng 2020s), lãi cả lệnh MUA lẫn BÁN. Ở khung 1h-2h không có lợi thế,
  * nên chỉ chạy ở khung ngày (ít tín hiệu, khoảng 4 lệnh/năm).
+ * SL ban đầu 1.5 ATR, TP1 2R; SL đuổi theo giá cách giá tốt nhất TRAILING_STOP_ATR x ATR (mặc định 2). Backtest khung
+ * ngày (12/2026): lệnh mất trọn 1R 51% -> 21%, R/lệnh 0.39 -> 0.41, PF 1.74 -> 2.11.
  */
 class SupertrendStrategy extends BaseStrategy {
   constructor(period = 10, multiplier = 3) {
@@ -19,6 +22,8 @@ class SupertrendStrategy extends BaseStrategy {
     this.multiplier = multiplier;
     // Quy tắc vào lệnh đã được kiểm chứng bằng backtest, không lọc thêm bằng thang điểm chung
     this.minScore = 0;
+    // Lệnh Vàng dùng SL đuổi theo giá (TRAILING_STOP_ATR, 0 = tắt); crypto giữ SL cố định
+    this.trailingStop = CONFIG.trailingStopAtr > 0;
   }
 
   /**
@@ -69,6 +74,8 @@ class SupertrendStrategy extends BaseStrategy {
       stopLoss: currentPrice - direction * risk,
       takeProfit: currentPrice + direction * 2 * risk,
       takeProfit2: currentPrice + direction * 3 * risk,
+      // SL đuổi theo giá chỉ dùng cho Vàng: trên ETH backtest cho kết quả kém hơn SL cố định (4h, 1D)
+      trailDistance: marketData.isCrypto ? null : CONFIG.trailingStopAtr * atr,
       indicators: {
         currentPrice,
         atr,

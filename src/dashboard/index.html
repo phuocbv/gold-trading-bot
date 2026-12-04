@@ -216,6 +216,7 @@
   }
   .status.tp i { background: var(--good); }
   .status.sl i { background: var(--critical); }
+  .status.tsl i { background: var(--muted); }
   .status.expired i { background: var(--warning); color: #0b0b0b; }
   .status.open i { border: 2px solid var(--muted); }
 
@@ -493,6 +494,7 @@
   const STATUS = {
     TP: { cls: 'tp', icon: '✓', label: 'Chạm TP1' },
     SL: { cls: 'sl', icon: '✕', label: 'Chạm SL' },
+    TSL: { cls: 'tsl', icon: '↗', label: 'Chạm SL dời' },
     EXPIRED: { cls: 'expired', icon: '–', label: 'Hết hạn' },
     OPEN: { cls: 'open', icon: '', label: 'Đang mở' },
   };
@@ -631,16 +633,20 @@
       (f.origin === 'ALL' || (f.origin === 'BACKTEST') === (r.origin === 'backtest')));
   }
 
+  // Thắng (1), thua (-1) hay không tính (0, hết hạn): chạm SL đã dời (SL đuổi theo giá) tính theo lãi/lỗ của lệnh
+  const resultOf = (outcome, r) => (outcome === 'TP' ? 1 : outcome === 'SL' ? -1 : outcome === 'TSL' ? (r > 0 ? 1 : -1) : 0);
+
   function summarize(list) {
     const closed = list.filter((r) => r.status !== 'OPEN');
     const open = list.filter((r) => r.status === 'OPEN');
-    const wins = closed.filter((r) => r.status === 'TP').length;
-    const losses = closed.filter((r) => r.status === 'SL').length;
+    const wins = closed.filter((r) => resultOf(r.status, r.r) === 1).length;
+    const losses = closed.filter((r) => resultOf(r.status, r.r) === -1).length;
     return {
       count: list.length,
       closed: closed.length,
       wins,
       losses,
+      trailed: closed.filter((r) => r.status === 'TSL').length,
       expired: closed.length - wins - losses,
       open: open.length,
       winRate: wins + losses > 0 ? wins / (wins + losses) : null,
@@ -844,7 +850,7 @@
       tile('Lãi/lỗ đã chốt', fmtValue(s.total), signClass(s.total),
         `${s.closed} lệnh đã đóng${s.avgR != null ? ` · TB ${sign(s.avgR)}${abs2(s.avgR)}R/lệnh` : ''}`, true),
       tile('Tỉ lệ thắng', s.winRate != null ? `${Math.round(s.winRate * 100)}%` : '—', '',
-        `${s.wins} chạm TP1 · ${s.losses} chạm SL`),
+        `${s.wins} thắng · ${s.losses} thua${s.trailed ? ` (${s.trailed} lệnh chạm SL dời, tính theo lãi/lỗ)` : ''}`),
       tile('Số tín hiệu', String(s.count), '', `${s.expired} hết hạn · ${s.open} đang mở`),
       tile('Đang mở (tạm tính)', s.open > 0 ? fmtValue(s.floating) : '—', s.open > 0 ? signClass(s.floating) : '',
         `${s.open} lệnh chưa chạm TP1/SL`),
@@ -1098,8 +1104,8 @@
     const head = el('tr', {},
       el('th', {}, title),
       el('th', { class: 'num' }, 'Tín hiệu'),
-      el('th', { class: 'num' }, 'TP1'),
-      el('th', { class: 'num' }, 'SL'),
+      el('th', { class: 'num', title: 'Chạm TP1, hoặc chạm SL đã dời (SL đuổi theo giá) mà có lãi' }, 'Thắng'),
+      el('th', { class: 'num', title: 'Chạm SL, hoặc chạm SL đã dời mà lỗ' }, 'Thua'),
       el('th', { class: 'num' }, 'Hết hạn'),
       el('th', { class: 'num' }, 'Đang mở'),
       el('th', { class: 'num' }, 'Tỉ lệ thắng'),
@@ -1167,7 +1173,11 @@
         el('td', {}, r.action === 'BUY' ? '▲ MUA' : '▼ BÁN'),
         el('td', { class: 'num' }, r.score ?? '—'),
         el('td', { class: 'num' }, fmtPrice(r.entry)),
-        el('td', { class: 'num' }, fmtPrice(r.stopLoss)),
+        el('td', { class: 'num' }, fmtPrice(r.stopLoss),
+          // SL đuổi theo giá đã dời: hiện SL ban đầu (1R) khi rê chuột
+          r.initialStopLoss != null && r.stopLoss !== r.initialStopLoss
+            ? el('span', { class: 'tag', title: `SL ban đầu ${fmtPrice(r.initialStopLoss)}, SL đuổi theo giá cách giá tốt nhất ${fmtPrice(r.trailDistance)}` }, 'đã dời')
+            : null),
         el('td', { class: 'num' }, fmtPrice(r.takeProfit)),
         el('td', {}, el('span', { class: `status ${st.cls}` }, el('i', { 'aria-hidden': 'true' }, st.icon), st.label,
           r.status === 'OPEN' ? el('span', { class: 'tag', title: 'Số nến đã theo dõi / tối đa' }, `${r.barsHeld}/${state.data.horizonBars}`) : null)),
@@ -1413,8 +1423,12 @@
     $('#bt-footnote').textContent =
       `Cách tính: mỗi nến được phân tích bằng đúng ${report.candleWindow} nến trước đó như khi bot chạy thật. Vào lệnh ở giá đóng cửa nến tín hiệu; ` +
       `chạm TP1 là thắng, chạm SL là thua (cùng nến chạm cả hai tính thua), sau ${report.horizonBars} nến chưa chạm thì chốt theo giá đóng cửa; ` +
+      (report.trailingStopAtr > 0
+        ? `Donchian và Supertrend trên Vàng dùng SL đuổi theo giá: mỗi nến đóng, SL dời tới cách giá tốt nhất từ lúc vào lệnh ${report.trailingStopAtr} ATR ` +
+          '(bot thật dời mỗi 15 phút), chạm SL đã dời tính thắng nếu có lãi, thua nếu lỗ; '
+        : '') +
       `cooldown ${report.cooldownBars} nến cùng chiều; đã trừ chi phí. Chưa gồm bộ lọc AI và chặn tin tức. ` +
-      '"Ngẫu nhiên": 200 lần vào lệnh ở nến ngẫu nhiên theo chiều EMA200 (SL 1,5 ATR, TP 2R, cùng số lệnh); ' +
+      '"Ngẫu nhiên": 200 lần vào lệnh ở nến ngẫu nhiên theo chiều EMA200 (SL 1,5 ATR, TP 2R, cùng cách dời SL với phương pháp, cùng số lệnh); ' +
       'p = tỉ lệ lần ngẫu nhiên đạt kết quả bằng hoặc tốt hơn. Đầu / sau: R/lệnh ở giai đoạn đầu và giai đoạn sau. Kết quả quá khứ không đảm bảo tương lai.';
   }
 
@@ -1435,7 +1449,7 @@
     const enough = closed >= few;
     const showWin = state.btMetric !== 'r';
     const title = [
-      `${s.wins} chạm TP1 · ${s.losses} chạm SL · ${s.expired} hết hạn${s.open ? ` · ${s.open} đang mở` : ''}`,
+      `${s.wins} thắng · ${s.losses} thua${s.trailed ? ` (${s.trailed} chạm SL dời)` : ''} · ${s.expired} hết hạn${s.open ? ` · ${s.open} đang mở` : ''}`,
       `R/lệnh ${fmtR(s.avgNet)}${s.profitFactor != null ? ` · PF ${s.profitFactor}` : ''}`,
       s.coverage === 'partial' ? (isTotal ? 'Chỉ gồm các khung có dữ liệu tháng này' : 'Dữ liệu bắt đầu từ giữa tháng') : null,
       enough ? null : `Dưới ${few} lệnh, chưa đủ để kết luận`,
@@ -1551,7 +1565,7 @@
   // ---------- Backtest theo ngày ----------
   const WEEKDAYS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
   const ACTION_LABELS = { BUY: 'MUA', SELL: 'BÁN' };
-  const OUTCOME_LABELS = { TP: 'TP1', SL: 'SL', EXPIRED: 'hết hạn' };
+  const OUTCOME_LABELS = { TP: 'TP1', SL: 'SL', TSL: 'SL dời', EXPIRED: 'hết hạn' };
   // 'YYYY-MM-DD' theo giờ VN, khớp khóa ngày của báo cáo
   const vnDayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' });
   const vnDayKey = (t) => vnDayFmt.format(new Date(t));
@@ -1565,7 +1579,7 @@
     return Array.from({ length: count }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`).filter((d) => d <= until);
   }
 
-  // Ô của bảng theo ngày: tổng R sau chi phí, dòng dưới là số lệnh chạm TP1 / số lệnh đã đóng
+  // Ô của bảng theo ngày: tổng R sau chi phí, dòng dưới là số lệnh thắng (chạm TP1 hoặc SL dời có lãi) / số lệnh đã đóng
   function dayCell(s, few, title) {
     if (s.coverage === 'none') return el('td', { class: 'muted', title: 'Nguồn dữ liệu chưa có lịch sử tới tháng này' }, '—');
     const closed = s.wins + s.losses + s.expired;
@@ -1574,7 +1588,7 @@
     }
     return el('td', { title },
       el('div', { class: `mx-value ${closed >= few ? signClass(s.totalNet) : 'muted'}` }, fmtTotalR(s.totalNet)),
-      el('div', { class: 'mx-meta' }, `TP1 ${s.wins}/${closed}${s.open ? ` · ${s.open} mở` : ''}`));
+      el('div', { class: 'mx-meta' }, `thắng ${s.wins}/${closed}${s.open ? ` · ${s.open} mở` : ''}`));
   }
 
   // Một lệnh trong chú thích ô: giờ vào, chiều, phương pháp (cột có nhiều phương pháp), kết quả và R sau chi phí
@@ -1668,7 +1682,7 @@
         el('div', { class: 'table-wrap' }, el('table', { class: 'matrix' }, el('thead', {}, thead), el('tbody', {}, body))),
         el('p', { class: 'note' },
           'Mỗi dòng là một ngày; mỗi khung một cột theo đúng quy trình bot (các phương pháp của khung chạy gộp) và cột toàn bot. ' +
-          'Ô: tổng R sau chi phí, dòng dưới là số lệnh chạm TP1 / số lệnh đã đóng; xanh/đỏ là ngày lãi/lỗ, "·" là ngày không có lệnh. ' +
+          'Ô: tổng R sau chi phí, dòng dưới là số lệnh thắng (chạm TP1, hoặc chạm SL đã dời mà có lãi) / số lệnh đã đóng; xanh/đỏ là ngày lãi/lỗ, "·" là ngày không có lệnh. ' +
           'Rê chuột vào ô để xem từng lệnh: giờ vào, chiều, phương pháp, kết quả và R; bấm vào ngày để kiểm tra chi tiết (entry, SL, TP1). ' +
           'Mỗi ngày chỉ vài lệnh nên kết quả ngày dao động mạnh: dùng để soi lại từng ngày, còn đánh giá phương pháp thì xem theo tháng và cả năm.'));
     }));
@@ -1739,7 +1753,7 @@
       blocks.push(
         el('p', { class: 'sub-head' },
           `Bot phát ${signals.length} tín hiệu: ${count('TP')} chạm TP1 · ${count('SL')} chạm SL` +
-          `${count('EXPIRED') ? ` · ${count('EXPIRED')} hết hạn` : ''}${signals.length - closed.length ? ` · ${signals.length - closed.length} đang mở` : ''}` +
+          `${count('TSL') ? ` · ${count('TSL')} chạm SL dời` : ''}${count('EXPIRED') ? ` · ${count('EXPIRED')} hết hạn` : ''}${signals.length - closed.length ? ` · ${signals.length - closed.length} đang mở` : ''}` +
           (closed.length ? ` · tổng ${fmtTotalR(total)} sau chi phí` : '')),
         table(
           [['Giờ vào'], ['Khung'], ['Phương pháp'], ['Chiều'], ['Điểm', 'num'], ['Entry', 'num'], ['SL', 'num'], ['TP1', 'num'], ['Kết quả'], ['R', 'num']],
@@ -1807,7 +1821,8 @@
         el('div', { class: 'controls' }, input, button)),
       body,
       dc.result ? el('p', { class: 'footnote' },
-        'Giờ vào = giờ đóng nến tín hiệu. Kết quả: nến chạm TP1 hoặc SL (cùng nến chạm cả hai tính SL), hết hạn sau ' +
+        'Giờ vào = giờ đóng nến tín hiệu. SL là SL lúc vào lệnh. Kết quả: nến chạm TP1 hoặc SL (cùng nến chạm cả hai tính SL); ' +
+        'Donchian và Supertrend trên Vàng dời SL theo giá khi mỗi nến đóng ("SL dời"), bot thật dời mỗi 15 phút; hết hạn sau ' +
         `${(state.backtest && state.backtest.monthly && state.backtest.monthly.horizonBars) || 48} nến thì chốt theo giá đóng cửa. ` +
         'R sau chi phí, lệnh đang mở tạm tính theo giá gần nhất. Ngày gần đây dùng dữ liệu TradingView như bot thật nên có thể khác bảng theo ngày (khung 15m của bảng lấy dữ liệu Binance).') : null));
   }
@@ -1827,7 +1842,7 @@
     win: { label: 'Tỉ lệ thắng', of: (st) => st.winRate },
     pf: { label: 'PF', of: (st) => st.pf },
   };
-  const OUTCOME_LABEL = { 1: 'Chạm TP1', '-1': 'Chạm SL', 0: 'Hết hạn' };
+  const OUTCOME_LABEL = { 1: 'Chạm TP1', '-1': 'Chạm SL', 0: 'Hết hạn', 2: 'Chạm SL dời' };
   const isDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
   const dayStart = (day) => Date.parse(`${day}T00:00:00+07:00`);
   const dayEnd = (day) => Date.parse(`${day}T23:59:59.999+07:00`);
@@ -1850,14 +1865,16 @@
   }
 
   /**
-   * Thống kê các lệnh trong khoảng từ danh sách lệnh gọn của báo cáo: [phút vào lệnh, chiều, kết quả, R sau chi phí]
+   * Thống kê các lệnh trong khoảng từ danh sách lệnh gọn của báo cáo: [phút vào lệnh, chiều, kết quả, R sau chi phí].
+   * Kết quả 2 (chạm SL đã dời) tính thắng nếu có lãi, thua nếu lỗ
    */
   function logStats(log) {
     let wins = 0, losses = 0, cum = 0, peak = 0, dd = 0, gain = 0, loss = 0;
     const side = { 1: { trades: 0, sum: 0 }, '-1': { trades: 0, sum: 0 } };
     for (const [, dir, outcome, net] of log) {
-      if (outcome === 1) wins++;
-      else if (outcome === -1) losses++;
+      const result = outcome === 2 ? (net > 0 ? 1 : -1) : outcome;
+      if (result === 1) wins++;
+      else if (result === -1) losses++;
       cum += net;
       peak = Math.max(peak, cum);
       dd = Math.max(dd, peak - cum);
@@ -2041,7 +2058,7 @@
         el('td', {}, r.res.timeframe,
           r.partial ? el('span', { class: 'tag', title: 'Khoảng đã chọn bắt đầu trước khi khung này có dữ liệu' }, `từ ${fmtDate(firstEntryOf(r.res))}`) : null),
         el('td', { class: 'num' }, st.trades),
-        el('td', { class: `num${ok ? '' : ' muted'}`, title: st.trades ? `${st.wins} chạm TP1 · ${st.losses} chạm SL · ${st.expired} hết hạn` : null }, fmtPct(st.winRate)),
+        el('td', { class: `num${ok ? '' : ' muted'}`, title: st.trades ? `${st.wins} thắng · ${st.losses} thua · ${st.expired} hết hạn` : null }, fmtPct(st.winRate)),
         el('td', { class: `num ${ok ? signClass(st.avg) : 'muted'}` }, fmtR(st.avg)),
         el('td', { class: 'num' }, st.trades ? rBar(st.total, maxAbs, !ok, fmtTotalR) : '—'),
         el('td', { class: `num${ok ? '' : ' muted'}` }, fmtPf(st.pf)),

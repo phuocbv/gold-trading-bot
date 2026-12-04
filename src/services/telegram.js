@@ -115,7 +115,11 @@ async function sendTradeAlert(signal, { chatId } = {}) {
   if (signal.takeProfit2) {
     msg += `• *Take Profit 2 (TP2):* \`$${signal.takeProfit2.toFixed(2)}\`\n`;
   }
-  msg += `• *Tỉ lệ R:R:* \`${signal.rrRatio || '1 : 2'}\`\n\n`;
+  msg += `• *Tỉ lệ R:R:* \`${signal.rrRatio || '1 : 2'}\`\n`;
+  if (signal.trailDistance) {
+    msg += `• *SL đuổi theo giá:* cách giá tốt nhất \`$${signal.trailDistance.toFixed(2)}\` (${CONFIG.trailingStopAtr} ATR), dời mỗi 15 phút, TP1 giữ nguyên; bot nhắn khi SL dời\n`;
+  }
+  msg += `\n`;
 
   // Danh sách các yếu tố hội tụ (từ crypto-gold-detector)
   const factorsList = signal.factors || (signal.breakdown && signal.breakdown.filter((f) => !f.includes('Cơ sở')));
@@ -183,6 +187,31 @@ async function sendTradeAlert(signal, { chatId } = {}) {
 }
 
 /**
+ * Báo lệnh đang mở vừa dời SL đuổi theo giá
+ * @param {object} rec - Bản ghi lệnh của signalTracker (stopLoss là SL mới, initialStopLoss là SL lúc vào lệnh)
+ * @param {number} previousStopLoss - SL đã báo trước đó
+ * @param {object} [options] - { chatId: nhóm nhận, mặc định TELEGRAM_CHAT_ID }
+ */
+async function sendStopUpdate(rec, previousStopLoss, { chatId } = {}) {
+  const isBuy = rec.action === 'BUY';
+  const risk = Math.abs(rec.entry - rec.initialStopLoss);
+  const lockedR = ((rec.stopLoss - rec.entry) * (isBuy ? 1 : -1)) / risk;
+  const lockText = lockedR >= 0
+    ? `chạm SL vẫn lãi ${lockedR.toFixed(2)}R`
+    : `chạm SL lỗ ${Math.abs(lockedR).toFixed(2)}R (ban đầu 1R)`;
+  const vnTime = new Date(rec.candleTime).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+
+  let msg = `🔒 *DỜI SL (${rec.displayName || rec.symbol})*\n\n`;
+  msg += `📌 \`${rec.strategy}\` · \`${rec.timeframe}\` · *${isBuy ? '🟢 MUA' : '🔴 BÁN'}* tại \`$${rec.entry.toFixed(2)}\` (nến ${vnTime})\n`;
+  msg += `• *SL mới:* \`$${rec.stopLoss.toFixed(2)}\` (trước: \`$${previousStopLoss.toFixed(2)}\`) → ${lockText}\n`;
+  msg += `• *TP1 giữ nguyên:* \`$${rec.takeProfit.toFixed(2)}\`\n`;
+  if (rec.lastPrice != null) msg += `• *Giá hiện tại:* \`$${rec.lastPrice.toFixed(2)}\`\n`;
+  msg += `\n_SL cách giá tốt nhất ($${rec.bestPrice.toFixed(2)}) một khoảng $${rec.trailDistance.toFixed(2)}, dời mỗi 15 phút._`;
+
+  return await sendRawMessage(msg, { chatId });
+}
+
+/**
  * Gửi bản tin thị trường định kỳ do AI tổng hợp
  */
 async function sendMarketDigest(digest) {
@@ -201,5 +230,6 @@ async function sendMarketDigest(digest) {
 module.exports = {
   sendRawMessage,
   sendTradeAlert,
+  sendStopUpdate,
   sendMarketDigest,
 };

@@ -64,7 +64,7 @@ function printReport(res, months) {
   for (const row of res.rows) {
     const s = row.year;
     yearly[rowLabel(row)] = {
-      'lệnh': s.trades, TP: s.wins, SL: s.losses, 'hết hạn': s.expired, 'đang mở': s.open,
+      'lệnh': s.trades, 'thắng': s.wins, 'thua': s.losses, 'hết hạn': s.expired, 'đang mở': s.open,
       'thắng%': pct(s.winRate), 'hòa vốn%': pct(s.breakEven), 'R/lệnh': signed(s.avgNet), 'tổng R': signed(s.totalNet, 1), PF: s.profitFactor ?? '-',
     };
   }
@@ -92,7 +92,7 @@ function printDays(res, month) {
     console.log(`Không có lệnh nào trong ${monthLabel(month)}/${month.slice(0, 4)}.`);
     return;
   }
-  console.log(`Theo ngày ${monthLabel(month)}/${month.slice(0, 4)}: tổng R sau chi phí (TP1 / lệnh đã đóng):`);
+  console.log(`Theo ngày ${monthLabel(month)}/${month.slice(0, 4)}: tổng R sau chi phí (thắng / lệnh đã đóng):`);
   console.table(Object.fromEntries(days.map((d) => [dayLabel(d), Object.fromEntries(cols.map((row) => {
     const s = row.days[d];
     return [row.timeframe || row.label, !s ? '·' : s.trades === s.open ? 'đang mở' : `${signed(s.totalNet, 1)} (${s.wins}/${s.wins + s.losses + s.expired})`];
@@ -152,7 +152,7 @@ async function main() {
     writeJson(CONFIG.backtestMonthlyPath, report);
     console.log(`\n✅ [BacktestMonthly] Đã ghi ${CONFIG.backtestMonthlyPath} (${Math.round((Date.now() - started) / 1000)}s)`);
   }
-  console.log('Lưu ý: thắng% = TP1 / (TP1 + SL); "hòa vốn%" là thắng% tối thiểu để không lỗ với R thắng/thua thực tế; tháng và ngày theo giờ VN. Kết quả quá khứ không đảm bảo tương lai.');
+  console.log('Lưu ý: thắng% = thắng / (thắng + thua), thắng là chạm TP1 hoặc chạm SL đã dời (SL đuổi theo giá) mà có lãi; "hòa vốn%" là thắng% tối thiểu để không lỗ với R thắng/thua thực tế; tháng và ngày theo giờ VN. Kết quả quá khứ không đảm bảo tương lai.');
   process.exit(0);
 }
 

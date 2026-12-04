@@ -5,7 +5,7 @@
  */
 const { fetchTradingViewHistory, fetchBinanceHistory, resolveSymbolSources, getClosedCandles, timeframeToMs, CANDLE_LIMIT } = require('../services/marketData');
 const { runBacktest, summarize, costLabel, DEFAULT_BARS } = require('./engine');
-const { primaryStrategyName } = require('../tradeOutcome');
+const { primaryStrategyName, resultOf } = require('../tradeOutcome');
 
 const HOUR_MS = 3600e3;
 const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -79,16 +79,16 @@ async function loadCandles(symbol, timeframe, since, fetchTv) {
 function stats(trades) {
   const closed = trades.filter((t) => !t.open);
   const s = summarize(closed, Infinity);
-  const avgNet = (outcome) => {
-    const list = closed.filter((t) => t.outcome === outcome);
+  const avgNet = (result) => {
+    const list = closed.filter((t) => resultOf(t.outcome, t.net) === result);
     return list.length ? list.reduce((a, t) => a + t.net, 0) / list.length : null;
   };
-  // Tỉ lệ thắng hòa vốn (theo cùng định nghĩa thắng% = TP / (TP + SL)), tính cả phần lãi/lỗ của lệnh hết hạn:
-  // n·w·R_thắng + n·(1 - w)·R_thua + tổng R hết hạn = 0
-  const win = avgNet('TP');
-  const loss = avgNet('SL');
+  // Tỉ lệ thắng hòa vốn (theo cùng định nghĩa thắng% = thắng / (thắng + thua), thắng gồm TP1 và SL đã dời có lãi),
+  // tính cả phần lãi/lỗ của lệnh hết hạn: n·w·R_thắng + n·(1 - w)·R_thua + tổng R hết hạn = 0
+  const win = avgNet(1);
+  const loss = avgNet(-1);
   const decided = s.wins + s.losses;
-  const expiredNet = closed.filter((t) => t.outcome === 'EXPIRED').reduce((a, t) => a + t.net, 0);
+  const expiredNet = closed.filter((t) => resultOf(t.outcome, t.net) === 0).reduce((a, t) => a + t.net, 0);
   const breakEven = decided > 0 && win > 0 && loss < 0
     ? Math.min(1, Math.max(0, (-loss - expiredNet / decided) / (win - loss)))
     : null;
@@ -97,6 +97,7 @@ function stats(trades) {
     wins: s.wins,
     losses: s.losses,
     expired: s.expired,
+    trailed: s.trailed,
     open: trades.length - closed.length,
     winRate: s.winRate,
     avgNet: s.avgNet,

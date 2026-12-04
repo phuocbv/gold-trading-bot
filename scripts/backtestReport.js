@@ -13,9 +13,14 @@ const { primaryStrategyName } = require('../src/tradeOutcome');
 const { writeJson } = require('../src/services/jsonStore');
 const { saveRunAndClose } = require('../src/backtest/store');
 
-function evaluate(symbol, candles, timeframe, trades, split, warmup) {
+// Lệnh ngẫu nhiên đối chứng dời SL cùng cách nếu mọi phương pháp của nhóm lệnh đều dùng SL đuổi theo giá (chỉ Vàng)
+const trailAtrOf = (symbol, list) => (!resolveSymbolSources(symbol).isCrypto && list.length > 0 && list.every((s) => s.trailingStop)
+  ? CONFIG.trailingStopAtr
+  : 0);
+
+function evaluate(symbol, candles, timeframe, trades, split, warmup, trailAtr) {
   const summary = summarize(trades, split);
-  const control = randomControl({ symbol, candles, timeframe, count: summary.trades, realAvgNet: summary.avgNet, warmup });
+  const control = randomControl({ symbol, candles, timeframe, count: summary.trades, realAvgNet: summary.avgNet, warmup, trailAtr });
   return { ...summary, p: control.p, randomAvgNet: control.randomAvgNet, pass: passes(summary, control.p), log: tradeLog(trades, timeframe) };
 }
 
@@ -46,10 +51,10 @@ async function reportFor(symbol, timeframe, plan) {
       key: s.key,
       name: primaryStrategyName(s.name),
       active: active.includes(s),
-      ...evaluate(symbol, candles, timeframe, perStrategy.get(s.key), split, warmup),
+      ...evaluate(symbol, candles, timeframe, perStrategy.get(s.key), split, warmup, trailAtrOf(symbol, [s])),
     })),
     combined: active.length > 0
-      ? { keys: active.map((s) => s.key), ...evaluate(symbol, candles, timeframe, combined, split, warmup) }
+      ? { keys: active.map((s) => s.key), ...evaluate(symbol, candles, timeframe, combined, split, warmup, trailAtrOf(symbol, active)) }
       : null,
   };
 }
@@ -88,6 +93,7 @@ async function main() {
     criteria: PASS_CRITERIA,
     horizonBars: CONFIG.signalTrackHorizonBars,
     cooldownBars: CONFIG.signalCooldownBars,
+    trailingStopAtr: CONFIG.trailingStopAtr,
     candleWindow: CANDLE_LIMIT,
     results,
   };
