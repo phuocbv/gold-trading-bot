@@ -231,6 +231,14 @@ function flushSignals() {
 }
 
 /**
+ * Mã tín hiệu: tài sản | chiều | giờ mở nến tín hiệu (ms), thêm | khóa chiến lược với tín hiệu của chiến lược chạy luồng
+ * riêng (lane) để tín hiệu cùng nến, cùng chiều của phương pháp khác không bị gộp mất
+ */
+function signalId(symbol, action, candleTime, lane = null) {
+  return `${symbol}|${action}|${new Date(candleTime).getTime()}${lane ? `|${lane}` : ''}`;
+}
+
+/**
  * Ghi nhận một tín hiệu vừa phát (hoặc bị AI từ chối) để theo dõi kết quả TP1/SL
  * @param {object} signal - Tín hiệu đã chấm điểm (có symbol, displayName, aiReview)
  * @param {object} meta - { candleTime, sent: đã qua bộ lọc AI, delivered: Telegram gửi thành công, source: nguồn dữ liệu nến }
@@ -239,7 +247,7 @@ function flushSignals() {
  */
 function recordSignal(signal, { candleTime, sent, delivered, source }) {
   load();
-  const id = `${signal.symbol}|${signal.action}|${candleTime}`;
+  const id = signalId(signal.symbol, signal.action, candleTime, signal.lane);
   const ai = signal.aiReview;
   let existing = records.find((r) => r.id === id);
   // Tín hiệu bổ sung từ backtest cùng nến được thay bằng tín hiệu bot thật
@@ -269,6 +277,8 @@ function recordSignal(signal, { candleTime, sent, delivered, source }) {
     displayName: signal.displayName || signal.symbol,
     strategy: primaryStrategyName(signal.strategy),
     alliedStrategies: (signal.alliedStrategies || []).map(primaryStrategyName),
+    // Luồng riêng của chiến lược independent (cooldown riêng), null: luồng chung
+    lane: signal.lane || null,
     action: signal.action,
     entry: signal.entry,
     stopLoss: signal.stopLoss,
@@ -514,6 +524,7 @@ module.exports = {
   listStoredSignals,
   backfillSignals,
   flushSignals,
+  signalId,
   recordSignal,
   hasOpenSignals,
   updateOpenSignals,

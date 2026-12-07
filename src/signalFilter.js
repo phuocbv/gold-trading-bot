@@ -33,7 +33,16 @@ class SignalCooldown {
   }
 }
 
+/**
+ * Khóa tài sản dùng cho cooldown: tín hiệu của chiến lược chạy luồng riêng (signal.lane) có cooldown riêng, không chặn và
+ * không bị chặn bởi tín hiệu cùng chiều của các phương pháp khác cùng khung
+ */
+function laneSymbol(symbol, lane) {
+  return lane ? `${symbol}#${lane}` : symbol;
+}
+
 module.exports = {
   getMinScore,
   SignalCooldown,
+  laneSymbol,
 };

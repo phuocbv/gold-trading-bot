@@ -16,7 +16,7 @@ const { getStrategyPlan, planSignature } = require('../src/strategies');
 const { parseDay, daySignalsFor } = require('../src/backtest/daySignals');
 const { dayKey } = require('../src/backtest/monthly');
 const { saveDayChecks } = require('../src/backtest/store');
-const { loadStoredSignals, backfillSignals } = require('../src/services/signalTracker');
+const { loadStoredSignals, backfillSignals, signalId } = require('../src/services/signalTracker');
 const { dbEnabled, closeDb } = require('../src/services/db');
 const { timeframeToMs } = require('../src/services/marketData');
 
@@ -56,12 +56,13 @@ const dayLabel = (d) => `${WEEKDAYS[new Date(`${d}T00:00:00Z`).getUTCDay()]} ${d
  */
 function toSignalRecords(res) {
   return res.timeframes.filter((t) => !t.error).flatMap((t) => t.signals.map((s) => ({
-    id: `${res.symbol}|${s.action}|${Date.parse(s.candleTime)}`,
+    id: signalId(res.symbol, s.action, s.candleTime, s.lane),
     origin: 'backtest',
     symbol: res.symbol,
     displayName: res.displayName,
     strategy: s.strategy,
     alliedStrategies: s.allies,
+    lane: s.lane || null,
     action: s.action,
     entry: s.entry,
     // SL đuổi theo giá: stopLoss là SL hiện tại (bot tiếp tục dời từ giá tốt nhất), 1R tính theo SL ban đầu;

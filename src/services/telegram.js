@@ -161,6 +161,13 @@ async function sendTradeAlert(signal, { chatId } = {}) {
   if (signal.indicators.supertrendLine != null) {
     msg += `• Đường Supertrend: \`$${signal.indicators.supertrendLine.toFixed(2)}\`\n`;
   }
+  if (signal.indicators.bbUpper != null && signal.indicators.bbLower != null) {
+    msg += `• Dải Bollinger: \`$${signal.indicators.bbLower.toFixed(2)} - $${signal.indicators.bbUpper.toFixed(2)}\``;
+    if (signal.indicators.bbWidthPct != null && signal.indicators.bbSqueezeWidthPct != null) {
+      msg += ` (rộng ${signal.indicators.bbWidthPct.toFixed(2)}%, lúc nén ${signal.indicators.bbSqueezeWidthPct.toFixed(2)}%)`;
+    }
+    msg += '\n';
+  }
   if (signal.indicators.fvgZone) {
     msg += `• Vùng FVG: \`${signal.indicators.fvgZone}\`\n`;
   }

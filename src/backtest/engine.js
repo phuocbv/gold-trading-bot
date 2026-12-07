@@ -5,8 +5,8 @@
  */
 const { EMA, ATR } = require('technicalindicators');
 const CONFIG = require('../config');
-const { evaluateAllStrategies } = require('../strategies');
-const { getMinScore, SignalCooldown } = require('../signalFilter');
+const { evaluatePlanSignals } = require('../strategies');
+const { getMinScore, SignalCooldown, laneSymbol } = require('../signalFilter');
 const { checkCandleHit, hitPrice, rMultiple, trailStop, resultOf, primaryStrategyName } = require('../tradeOutcome');
 const { CANDLE_LIMIT, timeframeToMs, resolveSymbolSources } = require('../services/marketData');
 
@@ -78,6 +78,8 @@ function toTrade(candles, index, signal, { symbol, horizon, spread }) {
     index,
     time: candles[index].date.getTime(),
     strategy: primaryStrategyName(signal.strategy),
+    // Luồng riêng của chiến lược independent (null: luồng chung)
+    lane: signal.lane || null,
     action: signal.action,
     score: signal.score,
     entry: signal.entry,
@@ -105,7 +107,8 @@ function toTrade(candles, index, signal, { symbol, horizon, spread }) {
  * @param {string} params.symbol
  * @param {Array<object>} params.candles - Nến đã đóng, cũ nhất -> mới nhất
  * @param {string} params.timeframe
- * @param {Array<object>} [params.strategies] - Chạy gộp theo đúng quy trình bot (hợp lưu, xung đột, ngưỡng điểm, cooldown)
+ * @param {Array<object>} [params.strategies] - Chạy gộp theo đúng quy trình bot (hợp lưu, xung đột, ngưỡng điểm, cooldown;
+ *   chiến lược independent chạy luồng riêng)
  * @param {Array<object>} [params.standalone] - Chạy riêng từng chiến lược (mỗi chiến lược có cooldown riêng)
  * @param {number} [params.warmup] - Index nến đầu tiên được phân tích
  * @param {number} [params.end] - Chỉ phân tích các nến có index < end; mặc định bỏ nến cuối vì chưa có nến sau để tính kết quả
@@ -125,10 +128,12 @@ function runBacktest({ symbol, candles, timeframe, strategies = [], standalone =
     const candleTime = candles[i].date.getTime();
 
     if (strategies.length > 0) {
-      for (const signal of evaluateAllStrategies(marketData, { silent: true, strategies })) {
+      // Chiến lược chạy luồng riêng (independent) có cooldown riêng, như bot thật
+      for (const signal of evaluatePlanSignals(marketData, strategies, { silent: true })) {
         if (signal.score < getMinScore(signal)) continue;
-        if (combinedCooldown.isCoolingDown(symbol, signal.action, candleTime)) continue;
-        combinedCooldown.record(symbol, signal.action, candleTime);
+        const key = laneSymbol(symbol, signal.lane);
+        if (combinedCooldown.isCoolingDown(key, signal.action, candleTime)) continue;
+        combinedCooldown.record(key, signal.action, candleTime);
         combined.push(toTrade(candles, i, signal, opts));
       }
     }

@@ -94,6 +94,8 @@ async function daySignalsFor(symbol, plan, day) {
         // Giờ mở của nến tín hiệu, cùng mốc bot thật dùng làm mã tín hiệu
         candleTime: new Date(t.time).toISOString(),
         strategy: t.strategy,
+        // Luồng riêng của chiến lược independent (mã tín hiệu có thêm khóa chiến lược)
+        lane: t.lane || null,
         action: t.action,
         score: t.score,
         entry: round(t.entry),
@@ -111,25 +113,32 @@ async function daySignalsFor(symbol, plan, day) {
         net: round(t.net),
       });
 
-      const standalone = [...perStrategy.values()].flat().filter(inDay).sort((a, b) => a.time - b.time);
+      // Lệnh riêng của từng phương pháp, kèm luồng của phương pháp (chiến lược independent chạy luồng riêng)
+      const laneOf = (key) => (active.find((s) => s.key === key)?.independent ? key : null);
+      const standalone = [...perStrategy.entries()]
+        .flatMap(([key, list]) => list.map((t) => ({ ...t, lane: laneOf(key) })))
+        .filter(inDay)
+        .sort((a, b) => a.time - b.time);
+      const sameLane = (a, b) => (a.lane || null) === (b.lane || null);
       const signals = combined.filter(inDay).map((t) => ({
         ...toSignal(t),
-        // Các phương pháp cùng chiều trên cùng nến, gộp thành tín hiệu này (hợp lưu)
-        allies: standalone.filter((s) => s.index === t.index && s.action === t.action && s.strategy !== t.strategy).map((s) => s.strategy),
+        // Các phương pháp cùng luồng, cùng chiều trên cùng nến, gộp thành tín hiệu này (hợp lưu)
+        allies: standalone.filter((s) => s.index === t.index && s.action === t.action && s.strategy !== t.strategy && sameLane(s, t)).map((s) => s.strategy),
       }));
       const marketDataAt = (i) => toMarketData(candles.slice(Math.max(0, i + 1 - CANDLE_LIMIT), i + 1), { isCrypto: sources.isCrypto });
       const skipped = standalone
-        .filter((t) => !combined.some((c) => c.index === t.index && c.action === t.action))
+        .filter((t) => !combined.some((c) => c.index === t.index && c.action === t.action && sameLane(c, t)))
         .map((t) => {
           const md = marketDataAt(t.index);
-          const raw = active.map((s) => {
+          // Chỉ phương pháp cùng luồng mới gộp hay xung đột với nhau
+          const raw = active.filter((s) => laneOf(s.key) === t.lane).map((s) => {
             try {
               return s.analyze(md);
             } catch (e) {
               return null;
             }
           }).filter(Boolean);
-          return { ...toSignal(t), reason: skipReason(t, raw, combined, tfMs) };
+          return { ...toSignal(t), reason: skipReason(t, raw, combined.filter((c) => sameLane(c, t)), tfMs) };
         });
 
       timeframes.push({

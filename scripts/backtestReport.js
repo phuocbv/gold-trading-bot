@@ -32,8 +32,10 @@ async function reportFor(symbol, timeframe, plan) {
     return { symbol, displayName: sources.displayName, timeframe, error: `Chỉ có ${candles.length} nến, cần hơn ${CANDLE_LIMIT + 50}` };
   }
 
-  const active = plan.get(timeframe) || [];
-  const all = Object.values(registry);
+  // Phương pháp chỉ dành cho Vàng (goldOnly) không chạy với crypto
+  const forSymbol = (s) => !(sources.isCrypto && s.goldOnly);
+  const active = (plan.get(timeframe) || []).filter(forSymbol);
+  const all = Object.values(registry).filter(forSymbol);
   const { combined, perStrategy, warmup } = runBacktest({ symbol, candles, timeframe, strategies: active, standalone: all });
   const split = warmup + Math.floor((candles.length - warmup) * PASS_CRITERIA.splitRatio);
 

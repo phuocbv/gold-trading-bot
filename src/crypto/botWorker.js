@@ -10,7 +10,8 @@ const { timeframeToMs } = require('../services/marketData');
 const round3 = (v) => Math.round(v * 1000) / 1000;
 const { symbol, timeframe, rows } = workerData;
 const candles = rows.map((r) => ({ date: new Date(r[0]), open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5], delta: r[6] }));
-const strategies = Object.values(registry);
+// Bỏ phương pháp chỉ dành cho Vàng (goldOnly, vd BB Squeeze)
+const strategies = Object.values(registry).filter((s) => !s.goldOnly);
 const { perStrategy, warmup } = runBacktest({ symbol, candles, timeframe, standalone: strategies, hasRealDelta: true, isCrypto: true });
 const tfMinutes = timeframeToMs(timeframe) / 60000;
 
