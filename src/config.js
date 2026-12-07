@@ -35,9 +35,11 @@ const timeframe = process.env.TIMEFRAME || '15m';
 // Theo backtest Vàng (2 năm gần nhất và 40 năm khung ngày, đã trừ spread):
 // - Donchian 55 lãi cả hai năm ở mọi khung từ 30m tới 1D, đạt chuẩn ở 1h (+0.21R/lệnh), 2h (+0.38R), 4h (+0.34R) và 1D
 // - Supertrend(10,3) chỉ có lợi thế ở khung ngày (lãi ở cả 5 giai đoạn thị trường 1990-2026)
+// - BB Squeeze (phá vỡ sau khi dải Bollinger nén) khung 2h: Vàng giao ngay 2009-2026 +0.19R/lệnh, ~21 lệnh/năm; chạy luồng
+//   riêng nên vẫn phát khi Donchian 2h vừa vào lệnh cùng chiều
 // - Order Flow lỗ ở gần như mọi khung nên mặc định tắt (vẫn bật lại được bằng "order-flow")
 const DEFAULT_STRATEGIES = 'trend-following,mean-reversion,volatility-breakout,smc-lite,rsi-divergence,smart-money-flow,'
-  + 'donchian-55@1h,donchian-55@2h,donchian-55@4h,donchian-55@1d,supertrend@1d';
+  + 'donchian-55@1h,donchian-55@2h,donchian-55@4h,donchian-55@1d,supertrend@1d,bb-squeeze@2h';
 function parseStrategyPlan(raw) {
   return parseList(raw).map((entry) => {
     const [key, tf] = entry.split('@');
@@ -90,7 +92,7 @@ const CONFIG = {
   riskRewardMin: 1.5,
   atrMultiplierSl: 1.5,
   atrMultiplierTp: 3.0,
-  // SL đuổi theo giá của Donchian và Supertrend trên Vàng (crypto giữ SL cố định): SL cách giá tốt nhất từ lúc vào lệnh
+  // SL đuổi theo giá của Donchian, Supertrend và BB Squeeze trên Vàng (crypto giữ SL cố định): SL cách giá tốt nhất từ lúc vào lệnh
   // N x ATR (ATR lúc vào lệnh), chỉ dời theo hướng có lợi, TP1 giữ nguyên. Bot thật dời SL mỗi 15 phút, backtest dời khi
   // nến khung của lệnh đóng. 0 = tắt
   trailingStopAtr: parseNonNegative(process.env.TRAILING_STOP_ATR, 2),

@@ -1,8 +1,8 @@
 const CONFIG = require('./config');
 const { fetchCandles, getClosedCandles, timeframeToMs } = require('./services/marketData');
-const { evaluateAllStrategies, strategies, registry, getStrategyPlan } = require('./strategies');
+const { evaluatePlanSignals, strategies, registry, getStrategyPlan } = require('./strategies');
 const { primaryStrategyName } = require('./tradeOutcome');
-const { getMinScore, SignalCooldown } = require('./signalFilter');
+const { getMinScore, SignalCooldown, laneSymbol } = require('./signalFilter');
 const { validateTradeSignal, generateMarketDigest } = require('./ai/geminiAnalyzer');
 const { sendTradeAlert, sendStopUpdate, sendMarketDigest } = require('./services/telegram');
 const signalTracker = require('./services/signalTracker');
@@ -72,7 +72,7 @@ try {
     // Tín hiệu bổ sung từ backtest (npm run backtest:day) bot chưa từng phát nên không tính cooldown
     if (rec.origin === 'backtest') continue;
     const cd = cooldownsFor(rec.timeframe || CONFIG.timeframe);
-    (rec.sent ? cd.sent : cd.filtered(signalTracker.rejectReasonOf(rec))).record(rec.symbol, rec.action, Date.parse(rec.candleTime));
+    (rec.sent ? cd.sent : cd.filtered(signalTracker.rejectReasonOf(rec))).record(laneSymbol(rec.symbol, rec.lane), rec.action, Date.parse(rec.candleTime));
   }
 } catch (err) {
   console.error('❌ [SignalTracker] Không khôi phục được cooldown từ dữ liệu đã lưu:', err.message);
@@ -202,8 +202,8 @@ async function scanSingleSymbol(symbol, timeframe = CONFIG.timeframe, strategyLi
 
   console.log(`💵 [${snapshot.displayName} ${timeframe}]: $${snapshot.currentPrice.toFixed(2)} (${changeText}) | EMA20: ${snapshot.ema20?.toFixed(2) || 'N/A'} | RSI: ${snapshot.rsi?.toFixed(1) || 'N/A'}${adxText}${stochText}${vwapText}${deltaText} | ATR: ${snapshot.atr?.toFixed(2) || 'N/A'}`);
 
-  // 1. Chạy các chiến lược được cấu hình cho khung thời gian này
-  const candidateSignals = evaluateAllStrategies(marketData, { strategies: strategyList });
+  // 1. Chạy các chiến lược được cấu hình cho khung thời gian này (chiến lược independent chạy luồng riêng)
+  const candidateSignals = evaluatePlanSignals(marketData, strategyList);
 
   if (candidateSignals.length === 0) {
     console.log(`ℹ️ [Trạng thái - ${snapshot.displayName} ${timeframe}]: Đã quét ${strategyList.length} chiến lược -> Chưa có tín hiệu vào lệnh.`);
@@ -224,8 +224,9 @@ async function scanSingleSymbol(symbol, timeframe = CONFIG.timeframe, strategyLi
   // khoảng cooldown, giống tín hiệu đã gửi, để một setup kéo dài không bị ghi lặp ở mọi nến
   const recordFiltered = (signal, reason, detail) => {
     const cd = filteredCooldown(reason);
-    if (cd.isCoolingDown(symbol, signal.action, candleTime)) return;
-    cd.record(symbol, signal.action, candleTime);
+    const key = laneSymbol(symbol, signal.lane);
+    if (cd.isCoolingDown(key, signal.action, candleTime)) return;
+    cd.record(key, signal.action, candleTime);
     runSafely('SignalTracker', () => signalTracker.recordSignal(signal, {
       candleTime, sent: false, delivered: false, source: marketData.source, rejectReason: reason, rejectDetail: detail,
     }));
@@ -255,9 +256,11 @@ async function scanSingleSymbol(symbol, timeframe = CONFIG.timeframe, strategyLi
       continue;
     }
 
-    if (signalCooldown.isCoolingDown(symbol, signal.action, candleTime)) {
+    // Cooldown theo tài sản + chiều; chiến lược chạy luồng riêng có cooldown riêng
+    const cooldownKey = laneSymbol(symbol, signal.lane);
+    if (signalCooldown.isCoolingDown(cooldownKey, signal.action, candleTime)) {
       console.log(`⏳ Bỏ qua: đã phát tín hiệu ${signal.action} cho ${snapshot.displayName} (${timeframe}) trong ${CONFIG.signalCooldownBars} nến gần đây.`);
-      const last = signalCooldown.lastTime(symbol, signal.action);
+      const last = signalCooldown.lastTime(cooldownKey, signal.action);
       recordFiltered(signal, 'cooldown', `đã phát ${signal.action === 'BUY' ? 'MUA' : 'BÁN'} ở nến ${shortTime(last)}, chờ ${CONFIG.signalCooldownBars} nến`);
       continue;
     }
@@ -291,7 +294,7 @@ async function scanSingleSymbol(symbol, timeframe = CONFIG.timeframe, strategyLi
     }
 
     const delivered = await sendTradeAlert(signal);
-    signalCooldown.record(symbol, signal.action, candleTime);
+    signalCooldown.record(cooldownKey, signal.action, candleTime);
     console.log(`🚀 ĐÃ PHÁT TÍN HIỆU THÀNH CÔNG: [${snapshot.displayName}] ${signal.action} $${signal.entry.toFixed(2)} [Điểm: ${signal.score || 'N/A'}] qua Telegram!\n`);
     const rec = runSafely('SignalTracker', () => signalTracker.recordSignal(signal, { candleTime, sent: true, delivered, source: marketData.source }));
     // Nhóm dashboard chỉ nhận lệnh đã qua AI và thật sự được ghi vào dashboard (không gồm lệnh trùng mã với lệnh đã có),

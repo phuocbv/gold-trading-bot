@@ -179,16 +179,19 @@ async function loadStoredSignals() {
 /**
  * Mã tín hiệu: tài sản | chiều | giờ mở nến tín hiệu (ms) | khung. Nhiều khung có cùng giờ mở nến (vd 15m, 1h, 2h, 4h lúc
  * 12:00) nên mã phải có khung, không thì tín hiệu cùng chiều của khung khác bị gộp mất. Bản ghi cũ có mã không gồm khung
- * (legacySignalId) vẫn được nhận ra theo khung của bản ghi
+ * (legacySignalId) vẫn được nhận ra theo khung của bản ghi. Tín hiệu của chiến lược chạy luồng riêng (lane) có thêm
+ * | khóa chiến lược để không trùng với tín hiệu cùng nến, cùng chiều của phương pháp khác
  */
-function signalId(symbol, action, candleTime, timeframe) {
-  return `${symbol}|${action}|${new Date(candleTime).getTime()}|${timeframe}`;
+function signalId(symbol, action, candleTime, timeframe, lane = null) {
+  return `${symbol}|${action}|${new Date(candleTime).getTime()}|${timeframe}${lane ? `|${lane}` : ''}`;
 }
 const legacySignalId = (rec) => `${rec.symbol}|${rec.action}|${Date.parse(rec.candleTime)}`;
 
 // Bản ghi của cùng tín hiệu (cùng tài sản, chiều, nến, khung) theo mã mới, hoặc mã cũ cùng khung
 function findSameSignal(byId, rec) {
   if (byId.has(rec.id)) return byId.get(rec.id);
+  // Mã cũ chỉ có ở luồng chung (trước khi có chiến lược chạy luồng riêng)
+  if (rec.lane) return null;
   const legacy = byId.get(legacySignalId(rec));
   return legacy && (legacy.timeframe || CONFIG.timeframe) === rec.timeframe ? legacy : null;
 }
@@ -285,7 +288,7 @@ function recordSignal(signal, { candleTime, sent, delivered, source, rejectReaso
   const signalTime = new Date(candleTime).toISOString();
   const ai = signal.aiReview;
   const sameCandle = (r) => r.symbol === signal.symbol && r.action === signal.action && r.candleTime === signalTime &&
-    (r.timeframe || CONFIG.timeframe) === timeframe;
+    (r.timeframe || CONFIG.timeframe) === timeframe && (r.lane || null) === (signal.lane || null);
   // Bot đã ghi nhận đúng nến, khung, chiều này (vd khởi động lại bot thì nến gần nhất được phân tích lại)
   const same = records.find((r) => r.origin !== 'backtest' && sameCandle(r));
   if (same) {
@@ -309,11 +312,13 @@ function recordSignal(signal, { candleTime, sent, delivered, source, rejectReaso
   if (backfilled) records.splice(records.indexOf(backfilled), 1);
 
   const rec = {
-    id: backfilled ? backfilled.id : signalId(signal.symbol, signal.action, candleTime, timeframe),
+    id: backfilled ? backfilled.id : signalId(signal.symbol, signal.action, candleTime, timeframe, signal.lane),
     symbol: signal.symbol,
     displayName: signal.displayName || signal.symbol,
     strategy: primaryStrategyName(signal.strategy),
     alliedStrategies: (signal.alliedStrategies || []).map(primaryStrategyName),
+    // Luồng riêng của chiến lược independent (cooldown riêng), null: luồng chung
+    lane: signal.lane || null,
     action: signal.action,
     entry: signal.entry,
     stopLoss: signal.stopLoss,

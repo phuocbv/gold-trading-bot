@@ -56,12 +56,13 @@ const dayLabel = (d) => `${WEEKDAYS[new Date(`${d}T00:00:00Z`).getUTCDay()]} ${d
  */
 function toSignalRecords(res) {
   return res.timeframes.filter((t) => !t.error).flatMap((t) => t.signals.map((s) => ({
-    id: signalId(res.symbol, s.action, s.candleTime, t.timeframe),
+    id: signalId(res.symbol, s.action, s.candleTime, t.timeframe, s.lane),
     origin: 'backtest',
     symbol: res.symbol,
     displayName: res.displayName,
     strategy: s.strategy,
     alliedStrategies: s.allies,
+    lane: s.lane || null,
     action: s.action,
     entry: s.entry,
     // SL đuổi theo giá: stopLoss là SL hiện tại (bot tiếp tục dời từ giá tốt nhất), 1R tính theo SL ban đầu;

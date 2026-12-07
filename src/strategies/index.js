@@ -8,6 +8,7 @@ const VolumeVwapAdxStrategy = require('./volumeVwapAdx');
 const OrderFlowReversalStrategy = require('./orderFlowReversal');
 const DonchianBreakoutStrategy = require('./donchianBreakout');
 const SupertrendStrategy = require('./supertrend');
+const BollingerSqueezeStrategy = require('./bbSqueeze');
 const CONFIG = require('../config');
 
 // Danh mục chiến lược theo tên khóa dùng trong cấu hình STRATEGIES
@@ -21,6 +22,7 @@ const registry = {
   'order-flow': new OrderFlowReversalStrategy(),
   'donchian-55': new DonchianBreakoutStrategy(55),
   supertrend: new SupertrendStrategy(10, 3),
+  'bb-squeeze': new BollingerSqueezeStrategy(),
 };
 for (const [key, strat] of Object.entries(registry)) strat.key = key;
 
@@ -152,10 +154,30 @@ function evaluateAllStrategies(marketData, options = {}) {
   return processedSignals;
 }
 
+/**
+ * Tín hiệu của các chiến lược cùng một khung theo quy trình bot. Chiến lược có `independent` chạy luồng riêng: không gộp
+ * hợp lưu, không xung đột với chiến lược khác; tín hiệu mang `lane` = khóa chiến lược để bot dùng cooldown và mã tín hiệu
+ * riêng. Các chiến lược còn lại chạy chung qua evaluateAllStrategies (lane null)
+ * @param {object} marketData
+ * @param {Array<object>} list - Chiến lược của khung
+ * @param {object} [options] - Như evaluateAllStrategies (vd: { silent: true })
+ */
+function evaluatePlanSignals(marketData, list, options = {}) {
+  const shared = list.filter((s) => !s.independent);
+  const signals = shared.length > 0 ? evaluateAllStrategies(marketData, { ...options, strategies: shared }) : [];
+  for (const strat of list.filter((s) => s.independent)) {
+    for (const signal of evaluateAllStrategies(marketData, { ...options, strategies: [strat] })) {
+      signals.push({ ...signal, lane: strat.key });
+    }
+  }
+  return signals;
+}
+
 module.exports = {
   strategies,
   registry,
   getStrategyPlan,
   planSignature,
   evaluateAllStrategies,
+  evaluatePlanSignals,
 };
