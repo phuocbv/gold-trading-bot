@@ -1424,7 +1424,7 @@
       `Cách tính: mỗi nến được phân tích bằng đúng ${report.candleWindow} nến trước đó như khi bot chạy thật. Vào lệnh ở giá đóng cửa nến tín hiệu; ` +
       `chạm TP1 là thắng, chạm SL là thua (cùng nến chạm cả hai tính thua), sau ${report.horizonBars} nến chưa chạm thì chốt theo giá đóng cửa; ` +
       (report.trailingStopAtr > 0
-        ? `Donchian, Supertrend và BB Squeeze trên Vàng dùng SL đuổi theo giá: mỗi nến đóng, SL dời tới cách giá tốt nhất từ lúc vào lệnh ${report.trailingStopAtr} ATR ` +
+        ? `Donchian, Supertrend, BB Squeeze và MACD Cross trên Vàng dùng SL đuổi theo giá: mỗi nến đóng, SL dời tới cách giá tốt nhất từ lúc vào lệnh ${report.trailingStopAtr} ATR ` +
           '(bot thật dời mỗi 15 phút), chạm SL đã dời tính thắng nếu có lãi, thua nếu lỗ; '
         : '') +
       `cooldown ${report.cooldownBars} nến cùng chiều; đã trừ chi phí. Chưa gồm bộ lọc AI và chặn tin tức. ` +
@@ -1822,7 +1822,7 @@
       body,
       dc.result ? el('p', { class: 'footnote' },
         'Giờ vào = giờ đóng nến tín hiệu. SL là SL lúc vào lệnh. Kết quả: nến chạm TP1 hoặc SL (cùng nến chạm cả hai tính SL); ' +
-        'Donchian, Supertrend và BB Squeeze trên Vàng dời SL theo giá khi mỗi nến đóng ("SL dời"), bot thật dời mỗi 15 phút; hết hạn sau ' +
+        'Donchian, Supertrend, BB Squeeze và MACD Cross trên Vàng dời SL theo giá khi mỗi nến đóng ("SL dời"), bot thật dời mỗi 15 phút; hết hạn sau ' +
         `${(state.backtest && state.backtest.monthly && state.backtest.monthly.horizonBars) || 48} nến thì chốt theo giá đóng cửa. ` +
         'R sau chi phí, lệnh đang mở tạm tính theo giá gần nhất. Ngày gần đây dùng dữ liệu TradingView như bot thật nên có thể khác bảng theo ngày (khung 15m của bảng lấy dữ liệu Binance).') : null));
   }

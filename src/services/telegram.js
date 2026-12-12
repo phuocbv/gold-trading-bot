@@ -168,6 +168,9 @@ async function sendTradeAlert(signal, { chatId } = {}) {
     }
     msg += '\n';
   }
+  if (signal.indicators.macdLine != null && signal.indicators.macdSignal != null) {
+    msg += `• MACD / Signal: \`${signal.indicators.macdLine.toFixed(2)} / ${signal.indicators.macdSignal.toFixed(2)}\`\n`;
+  }
   if (signal.indicators.fvgZone) {
     msg += `• Vùng FVG: \`${signal.indicators.fvgZone}\`\n`;
   }
