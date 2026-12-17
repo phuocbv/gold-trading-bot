@@ -9,6 +9,7 @@ const { evaluatePlanSignals } = require('../strategies');
 const { getMinScore, SignalCooldown, laneSymbol } = require('../signalFilter');
 const { checkCandleHit, hitPrice, rMultiple, trailStop, resultOf, primaryStrategyName } = require('../tradeOutcome');
 const { CANDLE_LIMIT, timeframeToMs, resolveSymbolSources } = require('../services/marketData');
+const { dailyTrendFor, againstTrend } = require('../dailyTrend');
 
 // Tiêu chí "đạt chuẩn" (đặt trước khi xem kết quả): lãi ròng ở cả giai đoạn đầu và sau,
 // vượt lệnh ngẫu nhiên cùng chiều xu hướng với p < 0.05, đủ số lệnh, profit factor đủ cao
@@ -112,11 +113,17 @@ function toTrade(candles, index, signal, { symbol, horizon, spread }) {
  * @param {Array<object>} [params.standalone] - Chạy riêng từng chiến lược (mỗi chiến lược có cooldown riêng)
  * @param {number} [params.warmup] - Index nến đầu tiên được phân tích
  * @param {number} [params.end] - Chỉ phân tích các nến có index < end; mặc định bỏ nến cuối vì chưa có nến sau để tính kết quả
+ * @param {Array<object>} [params.dailyCandles] - Nến ngày cho bộ lọc xu hướng ngày của Vàng (loadDailyCandles); khung 1D dùng chính
+ *   nến của lần chạy. Bắt buộc với Vàng ở khung khác khi bộ lọc bật
+ * @param {boolean} [params.filterStandalone] - Lọc cả tín hiệu chạy riêng theo xu hướng ngày (mặc định có; kiểm tra theo ngày
+ *   tắt để liệt kê tín hiệu bị chặn kèm lý do)
  * @returns {{ combined: Array<object>, perStrategy: Map<string, Array<object>>, warmup: number }}
  */
-function runBacktest({ symbol, candles, timeframe, strategies = [], standalone = [], horizon = CONFIG.signalTrackHorizonBars, spread = null, hasRealDelta = false, isCrypto, warmup = CANDLE_LIMIT - 1, end = candles.length - 1 }) {
+function runBacktest({ symbol, candles, timeframe, strategies = [], standalone = [], horizon = CONFIG.signalTrackHorizonBars, spread = null, hasRealDelta = false, isCrypto, warmup = CANDLE_LIMIT - 1, end = candles.length - 1, dailyCandles = null, filterStandalone = true }) {
   const crypto = isCrypto ?? resolveSymbolSources(symbol).isCrypto;
   const windowMs = timeframeToMs(timeframe);
+  // Vàng: bỏ tín hiệu ngược xu hướng ngày tại lúc nến tín hiệu đóng (như bot thật), trước khi xét cooldown
+  const trendAt = dailyTrendFor(symbol, timeframe, candles, dailyCandles, crypto);
   const combined = [];
   const combinedCooldown = new SignalCooldown(CONFIG.signalCooldownBars, windowMs);
   const perStrategy = new Map(standalone.map((s) => [s.key, []]));
@@ -126,11 +133,12 @@ function runBacktest({ symbol, candles, timeframe, strategies = [], standalone =
   for (let i = warmup; i < end; i++) {
     const marketData = toMarketData(candles.slice(Math.max(0, i + 1 - CANDLE_LIMIT), i + 1), { hasRealDelta, isCrypto: crypto });
     const candleTime = candles[i].date.getTime();
+    const trend = trendAt ? trendAt(candleTime + windowMs) : null;
 
     if (strategies.length > 0) {
       // Chiến lược chạy luồng riêng (independent) có cooldown riêng, như bot thật
       for (const signal of evaluatePlanSignals(marketData, strategies, { silent: true })) {
-        if (signal.score < getMinScore(signal)) continue;
+        if (signal.score < getMinScore(signal) || againstTrend(signal, trend)) continue;
         const key = laneSymbol(symbol, signal.lane);
         if (combinedCooldown.isCoolingDown(key, signal.action, candleTime)) continue;
         combinedCooldown.record(key, signal.action, candleTime);
@@ -143,7 +151,7 @@ function runBacktest({ symbol, candles, timeframe, strategies = [], standalone =
       try {
         signal = strat.analyze(marketData);
       } catch (e) {}
-      if (!signal || signal.score < getMinScore(signal)) continue;
+      if (!signal || signal.score < getMinScore(signal) || (filterStandalone && againstTrend(signal, trend))) continue;
       const cooldown = ownCooldown.get(strat.key);
       if (cooldown.isCoolingDown(symbol, signal.action, candleTime)) continue;
       cooldown.record(symbol, signal.action, candleTime);
@@ -224,18 +232,25 @@ function mulberry32(seed) {
  * pháp dùng SL đuổi theo giá thì lệnh ngẫu nhiên cũng dời SL cùng cách (trailAtr x ATR) để chỉ so sánh điểm vào lệnh.
  * Trả về p = tỉ lệ lần ngẫu nhiên đạt R/lệnh >= kết quả thật (p nhỏ = khó là may mắn).
  */
-function randomControl({ symbol, candles, timeframe, count, realAvgNet, horizon = CONFIG.signalTrackHorizonBars, spread = null, warmup = CANDLE_LIMIT - 1, seeds = RANDOM_SEEDS, trailAtr = 0 }) {
+function randomControl({ symbol, candles, timeframe, count, realAvgNet, horizon = CONFIG.signalTrackHorizonBars, spread = null, warmup = CANDLE_LIMIT - 1, seeds = RANDOM_SEEDS, trailAtr = 0, dailyCandles = null }) {
   if (!count) return { p: null, randomAvgNet: null };
   const closes = candles.map((c) => c.close);
   const emaRaw = EMA.calculate({ period: 200, values: closes });
   const atrRaw = ATR.calculate({ period: 14, high: candles.map((c) => c.high), low: candles.map((c) => c.low), close: closes });
   const emaAt = (i) => emaRaw[i - (closes.length - emaRaw.length)];
   const atrAt = (i) => atrRaw[i - (closes.length - atrRaw.length)];
+  const windowMs = timeframeToMs(timeframe);
+  // Vàng có bộ lọc xu hướng ngày: lệnh ngẫu nhiên cũng chỉ vào cùng chiều xu hướng ngày để so sánh công bằng
+  const trendAt = dailyTrendFor(symbol, timeframe, candles, dailyCandles);
+  const actionAt = (i) => (candles[i].close > emaAt(i) ? 'BUY' : 'SELL');
   const valid = [];
-  for (let i = warmup; i < candles.length - 1; i++) if (emaAt(i) != null && atrAt(i) > 0) valid.push(i);
+  for (let i = warmup; i < candles.length - 1; i++) {
+    if (emaAt(i) == null || !(atrAt(i) > 0)) continue;
+    if (trendAt && againstTrend({ action: actionAt(i) }, trendAt(candles[i].date.getTime() + windowMs))) continue;
+    valid.push(i);
+  }
   if (valid.length === 0) return { p: null, randomAvgNet: null };
 
-  const windowMs = timeframeToMs(timeframe);
   const results = [];
   for (let seed = 1; seed <= seeds; seed++) {
     const rand = mulberry32(seed);
@@ -244,7 +259,7 @@ function randomControl({ symbol, candles, timeframe, count, realAvgNet, horizon 
     const cooldown = new SignalCooldown(CONFIG.signalCooldownBars, windowMs);
     const trades = [];
     for (const i of [...picked].sort((a, b) => a - b)) {
-      const action = candles[i].close > emaAt(i) ? 'BUY' : 'SELL';
+      const action = actionAt(i);
       const t = candles[i].date.getTime();
       if (cooldown.isCoolingDown(symbol, action, t)) continue;
       cooldown.record(symbol, action, t);

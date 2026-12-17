@@ -17,6 +17,7 @@ const CONFIG = require('../src/config');
 const { fetchTradingViewHistory, fetchBinanceHistory, resolveSymbolSources, getClosedCandles, CANDLE_LIMIT } = require('../src/services/marketData');
 const { registry, getStrategyPlan } = require('../src/strategies');
 const { runBacktest, summarize, costLabel, DEFAULT_BARS } = require('../src/backtest/engine');
+const { loadDailyCandles } = require('../src/dailyTrend');
 
 function parseArgs(argv) {
   const args = { symbols: [], bars: null, horizon: CONFIG.signalTrackHorizonBars, binance: false, timeframe: null, strategies: null, spread: null };
@@ -85,7 +86,8 @@ async function backtestSymbol(symbol, timeframe, strategyList, args) {
     return;
   }
 
-  const { combined, warmup } = runBacktest({ symbol, candles, timeframe, strategies: strategyList, horizon: args.horizon, spread: args.spread, hasRealDelta });
+  const dailyCandles = await loadDailyCandles(symbol, timeframe, candles);
+  const { combined, warmup } = runBacktest({ symbol, candles, timeframe, strategies: strategyList, horizon: args.horizon, spread: args.spread, hasRealDelta, dailyCandles });
   const split = warmup + Math.floor((candles.length - warmup) * 0.6);
   const from = candles[warmup].date.toISOString().slice(0, 10);
   const to = candles[candles.length - 1].date.toISOString().slice(0, 10);

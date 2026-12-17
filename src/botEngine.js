@@ -7,6 +7,7 @@ const { validateTradeSignal, generateMarketDigest } = require('./ai/geminiAnalyz
 const { sendTradeAlert, sendStopUpdate, sendMarketDigest } = require('./services/telegram');
 const signalTracker = require('./services/signalTracker');
 const { getNewsBlackout, describeEvent } = require('./services/newsCalendar');
+const { liveDailyTrend, againstTrend, describeTrend } = require('./dailyTrend');
 
 // Kế hoạch chạy: khung thời gian -> các chiến lược (cấu hình STRATEGIES)
 const strategyPlan = getStrategyPlan();
@@ -219,6 +220,9 @@ async function scanSingleSymbol(symbol, timeframe = CONFIG.timeframe, strategyLi
 
   console.log(`⚡ [${snapshot.displayName}] Phát hiện ${candidateSignals.length} tín hiệu kỹ thuật tiềm năng tại giá $${snapshot.currentPrice.toFixed(2)}! Bắt đầu chấm điểm & thẩm định...`);
 
+  // Vàng: xu hướng ngày (giá đóng cửa ngày gần nhất so với SMA); null khi bộ lọc tắt, với crypto hoặc khi không đọc được nến ngày
+  const dailyTrend = await liveDailyTrend(symbol);
+
   // 2. Chấm điểm trọng số và Thẩm định tín hiệu qua AI
   for (const signal of candidateSignals) {
     signal.symbol = symbol;
@@ -232,6 +236,12 @@ async function scanSingleSymbol(symbol, timeframe = CONFIG.timeframe, strategyLi
     if (signal.breakdown && signal.breakdown.length > 0) {
       console.log(`   🔍 Yếu tố hội tụ tạo nên tỉ lệ thắng cao:`);
       signal.breakdown.forEach((f) => console.log(`      \x1b[32m✓\x1b[0m \x1b[2m${f}\x1b[0m`));
+    }
+
+    // Vàng chỉ đánh theo xu hướng ngày: MUA khi giá đóng cửa ngày trên SMA, BÁN khi dưới (DAILY_TREND_SMA)
+    if (againstTrend(signal, dailyTrend)) {
+      console.log(`↕️ Bỏ qua: ngược xu hướng ngày (${describeTrend(dailyTrend)}).`);
+      continue;
     }
 
     // Lọc theo ngưỡng điểm tối thiểu (mặc định 65 cho Order Flow, 70 cho chiến lược chung)

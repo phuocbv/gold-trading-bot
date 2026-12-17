@@ -12,15 +12,16 @@ const { runBacktest, summarize, randomControl, passes, tradeLog, PASS_CRITERIA, 
 const { primaryStrategyName } = require('../src/tradeOutcome');
 const { writeJson } = require('../src/services/jsonStore');
 const { saveRunAndClose } = require('../src/backtest/store');
+const { loadDailyCandles } = require('../src/dailyTrend');
 
 // Lệnh ngẫu nhiên đối chứng dời SL cùng cách nếu mọi phương pháp của nhóm lệnh đều dùng SL đuổi theo giá (chỉ Vàng)
 const trailAtrOf = (symbol, list) => (!resolveSymbolSources(symbol).isCrypto && list.length > 0 && list.every((s) => s.trailingStop)
   ? CONFIG.trailingStopAtr
   : 0);
 
-function evaluate(symbol, candles, timeframe, trades, split, warmup, trailAtr) {
+function evaluate(symbol, candles, timeframe, trades, split, warmup, trailAtr, dailyCandles) {
   const summary = summarize(trades, split);
-  const control = randomControl({ symbol, candles, timeframe, count: summary.trades, realAvgNet: summary.avgNet, warmup, trailAtr });
+  const control = randomControl({ symbol, candles, timeframe, count: summary.trades, realAvgNet: summary.avgNet, warmup, trailAtr, dailyCandles });
   return { ...summary, p: control.p, randomAvgNet: control.randomAvgNet, pass: passes(summary, control.p), log: tradeLog(trades, timeframe) };
 }
 
@@ -36,7 +37,9 @@ async function reportFor(symbol, timeframe, plan) {
   const forSymbol = (s) => !(sources.isCrypto && s.goldOnly);
   const active = (plan.get(timeframe) || []).filter(forSymbol);
   const all = Object.values(registry).filter(forSymbol);
-  const { combined, perStrategy, warmup } = runBacktest({ symbol, candles, timeframe, strategies: active, standalone: all });
+  // Vàng: nến ngày cho bộ lọc xu hướng ngày (null với crypto, khung 1D hoặc khi bộ lọc tắt)
+  const dailyCandles = await loadDailyCandles(symbol, timeframe, candles);
+  const { combined, perStrategy, warmup } = runBacktest({ symbol, candles, timeframe, strategies: active, standalone: all, dailyCandles });
   const split = warmup + Math.floor((candles.length - warmup) * PASS_CRITERIA.splitRatio);
 
   return {
@@ -53,10 +56,10 @@ async function reportFor(symbol, timeframe, plan) {
       key: s.key,
       name: primaryStrategyName(s.name),
       active: active.includes(s),
-      ...evaluate(symbol, candles, timeframe, perStrategy.get(s.key), split, warmup, trailAtrOf(symbol, [s])),
+      ...evaluate(symbol, candles, timeframe, perStrategy.get(s.key), split, warmup, trailAtrOf(symbol, [s]), dailyCandles),
     })),
     combined: active.length > 0
-      ? { keys: active.map((s) => s.key), ...evaluate(symbol, candles, timeframe, combined, split, warmup, trailAtrOf(symbol, active)) }
+      ? { keys: active.map((s) => s.key), ...evaluate(symbol, candles, timeframe, combined, split, warmup, trailAtrOf(symbol, active), dailyCandles) }
       : null,
   };
 }
@@ -96,6 +99,7 @@ async function main() {
     horizonBars: CONFIG.signalTrackHorizonBars,
     cooldownBars: CONFIG.signalCooldownBars,
     trailingStopAtr: CONFIG.trailingStopAtr,
+    dailyTrendSma: CONFIG.dailyTrendSma,
     candleWindow: CANDLE_LIMIT,
     results,
   };
