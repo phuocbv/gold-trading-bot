@@ -262,6 +262,7 @@ function flushSignals() {
 
 // Lý do bot không gửi một tín hiệu (rejectReason), theo thứ tự bộ lọc
 const REJECT_REASONS = {
+  trend: 'Ngược xu hướng ngày',
   score: 'Dưới ngưỡng điểm',
   cooldown: 'Trong cooldown',
   news: 'Trùng giờ ra tin',

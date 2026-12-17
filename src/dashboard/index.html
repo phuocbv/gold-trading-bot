@@ -499,6 +499,7 @@
   // Tín hiệu đã gửi và các lý do bot loại tín hiệu (rejectReason), theo thứ tự bộ lọc
   const SIGNAL_KINDS = [
     { value: 'sent', label: 'Đã gửi Telegram' },
+    { value: 'trend', label: 'Ngược xu hướng ngày' },
     { value: 'score', label: 'Dưới ngưỡng điểm' },
     { value: 'cooldown', label: 'Trong cooldown' },
     { value: 'news', label: 'Trùng giờ ra tin' },
@@ -1457,6 +1458,9 @@
       (report.trailingStopAtr > 0
         ? `Donchian, Supertrend và BB Squeeze trên Vàng dùng SL đuổi theo giá: mỗi nến đóng, SL dời tới cách giá tốt nhất từ lúc vào lệnh ${report.trailingStopAtr} ATR ` +
           '(bot thật dời mỗi 15 phút), chạm SL đã dời tính thắng nếu có lãi, thua nếu lỗ; '
+        : '') +
+      (report.dailyTrendSma > 1
+        ? `Vàng chỉ vào lệnh theo xu hướng ngày: MUA khi giá đóng cửa ngày gần nhất trên SMA${report.dailyTrendSma} ngày, BÁN khi dưới (lệnh ngẫu nhiên cũng vậy); `
         : '') +
       `cooldown ${report.cooldownBars} nến cùng chiều; đã trừ chi phí. Chưa gồm bộ lọc AI và chặn tin tức. ` +
       '"Ngẫu nhiên": 200 lần vào lệnh ở nến ngẫu nhiên theo chiều EMA200 (SL 1,5 ATR, TP 2R, cùng cách dời SL với phương pháp, cùng số lệnh); ' +

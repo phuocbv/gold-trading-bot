@@ -62,7 +62,10 @@ function getStrategyPlan(plan = null) {
  */
 function planSignature(plan = getStrategyPlan()) {
   const name = (s) => (s.trailingStop ? `${s.key}~trail${CONFIG.trailingStopAtr}` : s.key);
-  return JSON.stringify([...plan].map(([tf, list]) => [tf, list.map(name)]));
+  const signature = [...plan].map(([tf, list]) => [tf, list.map(name)]);
+  // Bộ lọc xu hướng ngày của Vàng đổi kết quả backtest: bật/tắt hay đổi chu kỳ SMA thì tạo lại báo cáo
+  if (CONFIG.dailyTrendSma > 1) signature.push(['dailyTrendSma', CONFIG.dailyTrendSma]);
+  return JSON.stringify(signature);
 }
 
 /**

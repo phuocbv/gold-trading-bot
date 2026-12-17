@@ -9,6 +9,7 @@ const { listSignals, rejectReasonOf } = require('../services/signalTracker');
 const { runBacktest, toMarketData, costLabel } = require('./engine');
 const { primaryStrategyName } = require('../tradeOutcome');
 const { dayKey, dayStart, loadCandles } = require('./monthly');
+const { loadDailyCandles, dailyTrendFor, againstTrend, describeTrend } = require('../dailyTrend');
 
 const DAY_MS = 86400e3;
 const ACTION_LABELS = { BUY: 'MUA', SELL: 'BÁN' };
@@ -30,10 +31,12 @@ function parseDay(text, now = Date.now()) {
 const round = (v, d = 2) => +v.toFixed(d);
 
 /**
- * Lý do bot không phát tín hiệu riêng của một phương pháp: ngược chiều với phương pháp khác cùng nến (bot bỏ cả hai chiều),
- * hoặc bot vừa phát cùng chiều trong khoảng cooldown
+ * Lý do bot không phát tín hiệu riêng của một phương pháp: ngược xu hướng ngày (Vàng), ngược chiều với phương pháp khác
+ * cùng nến (bot bỏ cả hai chiều), hoặc bot vừa phát cùng chiều trong khoảng cooldown
+ * @param {object|null} trend - Xu hướng ngày lúc nến tín hiệu đóng (null: không lọc theo xu hướng ngày)
  */
-function skipReason(trade, raw, combined, tfMs) {
+function skipReason(trade, raw, combined, tfMs, trend = null) {
+  if (againstTrend(trade, trend)) return `ngược xu hướng ngày: ${describeTrend(trend)}`;
   const opposite = raw.filter((s) => s.action !== trade.action);
   if (opposite.length > 0) {
     return `ngược chiều với ${opposite.map((s) => `${primaryStrategyName(s.strategy)} ${ACTION_LABELS[s.action]}`).join(', ')} cùng nến, bot bỏ cả hai chiều`;
@@ -84,9 +87,14 @@ async function daySignalsFor(symbol, plan, day) {
       const first = indexFrom(since);
       const stop = indexFrom(end);
 
-      // Phân tích cả nến đóng gần nhất như bot thật (lệnh vào ở nến đó còn đang mở)
+      // Phân tích cả nến đóng gần nhất như bot thật (lệnh vào ở nến đó còn đang mở). Tín hiệu riêng không lọc theo xu hướng
+      // ngày để tín hiệu bị bộ lọc chặn hiện trong danh sách bị lọc kèm lý do
+      const dailyCandles = await loadDailyCandles(symbol, timeframe, candles);
+      const trendAt = dailyTrendFor(symbol, timeframe, candles, dailyCandles);
+      // Khung chỉ một phương pháp vẫn chạy riêng để thấy tín hiệu bị bộ lọc xu hướng ngày chặn
       const { combined, perStrategy } = runBacktest({
-        symbol, candles, timeframe, strategies: active, standalone: active.length > 1 ? active : [], warmup: first, end: stop,
+        symbol, candles, timeframe, strategies: active, standalone: active.length > 1 || trendAt ? active : [], warmup: first, end: stop,
+        dailyCandles, filterStandalone: false,
       });
       const inDay = (t) => t.time + tfMs >= start && t.time + tfMs < end;
       const toSignal = (t) => ({
@@ -138,7 +146,7 @@ async function daySignalsFor(symbol, plan, day) {
               return null;
             }
           }).filter(Boolean);
-          return { ...toSignal(t), reason: skipReason(t, raw, combined.filter((c) => sameLane(c, t)), tfMs) };
+          return { ...toSignal(t), reason: skipReason(t, raw, combined.filter((c) => sameLane(c, t)), tfMs, trendAt && trendAt(t.time + tfMs)) };
         });
 
       timeframes.push({

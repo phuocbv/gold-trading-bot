@@ -6,6 +6,7 @@
 const { fetchTradingViewHistory, fetchBinanceHistory, resolveSymbolSources, getClosedCandles, timeframeToMs, CANDLE_LIMIT } = require('../services/marketData');
 const { runBacktest, summarize, costLabel, DEFAULT_BARS } = require('./engine');
 const { primaryStrategyName, resultOf } = require('../tradeOutcome');
+const { loadDailyCandles } = require('../dailyTrend');
 
 const HOUR_MS = 3600e3;
 const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -192,7 +193,8 @@ async function monthlyReportFor(symbol, plan, year) {
         .filter((t) => t.month.startsWith(`${year}-`));
 
       // Khung chỉ có một phương pháp thì chạy gộp cũng chính là chạy riêng phương pháp đó
-      const { combined, perStrategy } = runBacktest({ symbol, candles, timeframe, strategies: active, standalone: active.length > 1 ? active : [] });
+      const dailyCandles = await loadDailyCandles(symbol, timeframe, candles);
+      const { combined, perStrategy } = runBacktest({ symbol, candles, timeframe, strategies: active, standalone: active.length > 1 ? active : [], dailyCandles });
       const bot = inYear(combined);
       if (active.length > 1) {
         for (const s of active) {

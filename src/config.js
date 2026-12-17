@@ -96,6 +96,10 @@ const CONFIG = {
   // N x ATR (ATR lúc vào lệnh), chỉ dời theo hướng có lợi, TP1 giữ nguyên. Bot thật dời SL mỗi 15 phút, backtest dời khi
   // nến khung của lệnh đóng. 0 = tắt
   trailingStopAtr: parseNonNegative(process.env.TRAILING_STOP_ATR, 2),
+  // Bộ lọc xu hướng ngày cho Vàng (crypto không lọc): chỉ MUA khi giá đóng cửa ngày gần nhất trên SMA N ngày, chỉ BÁN khi
+  // dưới. Vàng giao ngay 2009-2026: R/lệnh tăng ở mọi khung (Donchian 4h +0.08 -> +0.11, BB Squeeze 2h +0.18 -> +0.23),
+  // tổng R không giảm vì các lệnh bị chặn có tổng ≈ 0 hoặc âm. 0 = tắt
+  dailyTrendSma: Math.floor(parseNonNegative(process.env.DAILY_TREND_SMA, 50)),
 
   // Theo dõi kết quả tín hiệu & Dashboard thống kê
   signalDbPath: process.env.SIGNAL_DB_PATH || path.join(__dirname, '..', 'data', 'signals.json'),
