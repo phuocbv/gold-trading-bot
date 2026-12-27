@@ -179,21 +179,33 @@ async function latestMonthly(year) {
 }
 
 // Báo cáo chỉ đổi khi có bản lưu mới: giữ kết quả đã dựng (báo cáo tổng hợp, báo cáo theo tháng của từng năm)
-// cho tới khi id bản lưu mới nhất thay đổi
-let cache = { id: undefined, report: null, years: [], monthly: new Map() };
+// cho tới khi id bản lưu mới nhất thay đổi. Id mới nhất chỉ được hỏi lại sau DB_SYNC_MINUTES phút (hoặc ngay khi bot vừa
+// tạo xong báo cáo) để mỗi lần tải dashboard không đánh thức Postgres
+const HEAD_CHECK_MS = CONFIG.dbSyncMinutes * 60 * 1000;
+let cache = { id: undefined, checkedMs: 0, report: null, years: [], monthly: new Map() };
+
+/**
+ * Bỏ kết quả đã giữ để lần đọc sau lấy báo cáo mới nhất từ Postgres (gọi sau khi lưu báo cáo mới)
+ */
+function invalidateBacktestCache() {
+  cache.checkedMs = 0;
+}
 
 /**
  * Dữ liệu cho tab báo cáo backtest của dashboard
  * @param {number|null} year - Năm của báo cáo theo tháng (null = năm gần nhất)
  */
 async function loadBacktest(year = null) {
-  const { rows: [head] } = await query("SELECT max(id) AS id FROM backtest_runs WHERE kind IN ('report', 'monthly')");
-  if (cache.id !== head.id) {
-    const [report, years] = await Promise.all([
-      latestReport(),
-      query("SELECT DISTINCT year FROM backtest_runs WHERE kind = 'monthly' AND year IS NOT NULL ORDER BY year DESC"),
-    ]);
-    cache = { id: head.id, report, years: years.rows.map((r) => r.year), monthly: new Map() };
+  if (Date.now() - cache.checkedMs >= HEAD_CHECK_MS) {
+    const { rows: [head] } = await query("SELECT max(id) AS id FROM backtest_runs WHERE kind IN ('report', 'monthly')");
+    if (cache.id !== head.id) {
+      const [report, years] = await Promise.all([
+        latestReport(),
+        query("SELECT DISTINCT year FROM backtest_runs WHERE kind = 'monthly' AND year IS NOT NULL ORDER BY year DESC"),
+      ]);
+      cache = { id: head.id, checkedMs: 0, report, years: years.rows.map((r) => r.year), monthly: new Map() };
+    }
+    cache.checkedMs = Date.now();
   }
   if (!cache.monthly.has(year)) cache.monthly.set(year, await latestMonthly(year));
   return { report: cache.report, monthly: cache.monthly.get(year), monthlyYears: cache.years };
@@ -236,5 +248,6 @@ module.exports = {
   saveDayChecks,
   latestRunMeta,
   loadBacktest,
+  invalidateBacktestCache,
   syncReportFiles,
 };

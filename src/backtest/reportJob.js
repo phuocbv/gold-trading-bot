@@ -7,7 +7,7 @@ const { dbEnabled } = require('../services/db');
 const { planSignature } = require('../strategies');
 const { REPORT_VERSION } = require('./engine');
 const { dayKey, dayStart } = require('./monthly');
-const { latestRunMeta, syncReportFiles } = require('./store');
+const { latestRunMeta, syncReportFiles, invalidateBacktestCache } = require('./store');
 
 // Báo cáo backtest tổng hợp rồi tới báo cáo theo tháng, chạy lần lượt; mỗi script ghi ra một file báo cáo (và Postgres nếu có).
 // version: phiên bản cấu trúc báo cáo tối thiểu, báo cáo cũ hơn được tạo lại
@@ -37,7 +37,10 @@ function runQueue(queue, exitCode) {
     const synced = dbEnabled()
       ? syncReportFiles().catch((err) => console.error('❌ [BacktestReport] Không lưu được báo cáo vào Postgres:', err.message))
       : Promise.resolve();
-    synced.finally(() => Object.assign(status, { running: false, finishedAt: new Date().toISOString(), exitCode }));
+    synced.finally(() => {
+      invalidateBacktestCache();
+      Object.assign(status, { running: false, finishedAt: new Date().toISOString(), exitCode });
+    });
     return;
   }
   const [current, ...rest] = queue;

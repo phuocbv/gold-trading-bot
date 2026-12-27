@@ -56,6 +56,7 @@ DATABASE_URL=postgres://user:password@host:5432/dbname?sslmode=require
 
 - Mỗi lần chạy, lệnh trong khoảng dữ liệu của lần đó được thay bằng kết quả mới nhất, lệnh cũ hơn được giữ nguyên. Nếu sửa logic một phương pháp, lệnh cũ ngoài khoảng dữ liệu vẫn theo logic trước: muốn tính lại từ đầu thì xóa lệnh của phương pháp đó (`DELETE FROM backtest_trades WHERE strategy = 'donchian-55'`).
 - Báo cáo theo tháng của năm trước được bot tự tạo lại một lần sau khi năm đó kết thúc để đủ các ngày cuối năm.
+- Ít truy vấn để Postgres serverless (vd: Neon, tự tắt sau 5 phút không dùng) được nghỉ: file JSON được ghi ở mọi thay đổi, còn Postgres chỉ được ghi ngay khi có tín hiệu đã gửi, lệnh đã gửi đóng lệnh hoặc SL đã báo Telegram; thay đổi khác (giá tạm tính, số nến, SL đuổi chưa báo, tín hiệu bị loại) được lưu gộp mỗi `DB_SYNC_MINUTES` phút (mặc định 30, `0` = ghi ở mọi thay đổi như trước), cùng lúc bot nạp tín hiệu mới do `npm run backtest:day` ghi vào Postgres. Dashboard đọc tín hiệu từ bộ nhớ của bot và giữ báo cáo backtest đã đọc (kiểm tra bản mới cùng chu kỳ, hoặc ngay khi bot tạo xong báo cáo), nên mở dashboard không đánh thức Postgres.
 - Mất kết nối Postgres: bot vẫn chạy và ghi file JSON, phần chưa lưu được tự lưu bổ sung khi kết nối lại (hoặc ở lần khởi động sau).
 - Ví dụ thống kê trực tiếp bằng SQL:
 
