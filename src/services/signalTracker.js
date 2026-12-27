@@ -30,10 +30,16 @@ function feedKey(source) {
   return /^binance/i.test(source || '') && !ticker.includes(':') ? `BINANCE:${ticker}` : ticker;
 }
 
-// Có Postgres: mỗi thay đổi được ghi vào cả file JSON và Postgres. Bản ghi chưa lưu được vào Postgres (vd: mất kết nối)
-// nằm ở pendingIds để thử lại ở lần cập nhật sau; lần đầu kết nối được thì gộp dữ liệu hai bên trước (dbSynced).
-// Bot (ownsStore) còn kéo định kỳ các bản ghi mới trong Postgres, vd tín hiệu bổ sung bằng npm run backtest:day
-const PULL_INTERVAL_MS = 60 * 1000;
+// Có Postgres: mọi thay đổi được ghi ngay vào file JSON, còn Postgres (bản sao lâu dài) chỉ được ghi ngay với thay đổi quan
+// trọng (tín hiệu đã gửi, lệnh đã gửi đóng lệnh, SL đã báo Telegram, tiến trình khác ghi). Thay đổi thường xuyên của lệnh
+// đang mở (giá tạm tính, số nến, SL đuổi chưa báo) và tín hiệu bị loại nằm ở pendingIds, lưu gộp mỗi DB_SYNC_MINUTES phút
+// cùng lần kéo các bản ghi mới trong Postgres (vd: tín hiệu bổ sung bằng npm run backtest:day). Nhờ vậy Postgres serverless
+// (vd: Neon) được nghỉ giữa các lần đồng bộ thay vì chạy liên tục. Lần đầu kết nối được thì gộp dữ liệu hai bên trước
+// (dbSynced); lỗi kết nối thì thử lại sau mỗi DB_RETRY_MS
+const DB_SYNC_MS = CONFIG.dbSyncMinutes * 60 * 1000;
+const DB_RETRY_MS = 60 * 1000;
+// Không có Postgres: bot đọc lại file JSON mỗi phút để thấy tín hiệu do npm run backtest:day ghi vào file
+const FILE_PULL_MS = 60 * 1000;
 const pendingIds = new Set();
 let ownsStore = false;
 let dbSynced = false;
@@ -42,6 +48,7 @@ let dbQueue = Promise.resolve();
 let dbQueued = false;
 let lastPulledAt = null;
 let lastPullMs = 0;
+let lastAttemptMs = 0;
 
 // Mức tiến triển của một bản ghi để chọn bản mới hơn khi gộp: tín hiệu bot thật > tín hiệu bổ sung từ backtest,
 // rồi đã đóng lệnh > số nến đã theo dõi > đã kiểm tra bằng nến khung nhỏ tới đâu > đã gửi
@@ -119,9 +126,10 @@ function persistToDb() {
   dbQueued = true;
   dbQueue = dbQueue.then(async () => {
     dbQueued = false;
+    lastAttemptMs = Date.now();
     let ids = [];
     try {
-      if (!dbSynced || (ownsStore && Date.now() - lastPullMs > PULL_INTERVAL_MS)) await syncWithDb();
+      if (!dbSynced || (ownsStore && Date.now() - lastPullMs >= DB_SYNC_MS)) await syncWithDb();
       ids = [...pendingIds];
       pendingIds.clear();
       if (ids.length > 0) await upsertSignals(records.filter((r) => ids.includes(r.id)));
@@ -130,20 +138,36 @@ function persistToDb() {
     } catch (err) {
       ids.forEach((id) => pendingIds.add(id));
       // Chỉ báo lỗi một lần cho mỗi đợt mất kết nối để không làm ngập log
-      if (!dbFailing) console.error(`❌ [SignalTracker] Chưa lưu được tín hiệu vào Postgres (${err.message}), sẽ thử lại ở lần cập nhật sau.`);
+      if (!dbFailing) console.error(`❌ [SignalTracker] Chưa lưu được tín hiệu vào Postgres (${err.message}), sẽ thử lại sau.`);
       dbFailing = true;
     }
   });
   return dbQueue;
 }
 
-function save(changed) {
+// Tới hạn ghi Postgres: lỗi kết nối hoặc chưa gộp được lần đầu thì thử lại sau DB_RETRY_MS, không thì sau DB_SYNC_MS
+function dbDue(now = Date.now()) {
+  if (dbFailing || !dbSynced) return now - lastAttemptMs >= DB_RETRY_MS;
+  return now - lastPullMs >= DB_SYNC_MS;
+}
+
+/**
+ * Ghi file JSON và đưa bản ghi vào hàng chờ Postgres
+ * @param {Iterable<object>} changed - Bản ghi vừa đổi
+ * @param {boolean} urgent - Ghi Postgres ngay (thay đổi quan trọng), không thì chờ lần đồng bộ định kỳ
+ */
+function save(changed, urgent = true) {
   // Không có Postgres: file có thể vừa được npm run backtest:day bổ sung tín hiệu, gộp trước khi ghi để không ghi đè mất
   if (!dbEnabled()) records = mergeRecords(records, readJson(CONFIG.signalDbPath, []));
   writeJson(CONFIG.signalDbPath, records);
+  if (!dbEnabled()) return;
   for (const rec of changed) pendingIds.add(rec.id);
-  persistToDb();
+  // Tiến trình khác bot (vd: script chạy tay) không có lần đồng bộ định kỳ nên luôn ghi ngay
+  if (urgent || !ownsStore || dbDue()) persistToDb();
 }
+
+// Thay đổi cần ghi Postgres ngay: liên quan tới tín hiệu bot đã gửi đi
+const isLiveSent = (rec) => rec.sent && rec.origin !== 'backtest';
 
 /**
  * Nạp tín hiệu đã lưu trước lượt quét đầu tiên: có Postgres thì gộp với file JSON (lỗi kết nối thì dùng file và thử lại sau)
@@ -156,10 +180,10 @@ async function initSignalStore() {
 
 // Bot: tới hạn thì nạp bản ghi mới từ Postgres (không chặn, kết quả có ở lần đọc sau) hoặc từ file JSON khi không có Postgres
 function pullIfDue() {
-  if (!ownsStore || Date.now() - lastPullMs <= PULL_INTERVAL_MS) return;
+  if (!ownsStore) return;
   if (dbEnabled()) {
-    persistToDb();
-  } else {
+    if (dbDue()) persistToDb();
+  } else if (Date.now() - lastPullMs > FILE_PULL_MS) {
     lastPullMs = Date.now();
     records = mergeRecords(load(), readJson(CONFIG.signalDbPath, []));
   }
@@ -180,7 +204,7 @@ async function loadStoredSignals() {
  * Bổ sung tín hiệu tính lại bằng backtest (npm run backtest:day) vào danh sách tín hiệu, có chống trùng theo mã tín hiệu
  * (tài sản | chiều | giờ mở nến tín hiệu, giống bot thật): đã có tín hiệu bot thật thì bỏ qua, đã có tín hiệu bổ sung thì
  * chỉ cập nhật khi tiến triển hơn (vd: lần trước còn mở, nay đã chạm TP1). Có Postgres thì ghi vào Postgres (bot đang chạy
- * tự nạp trong vòng một phút), không có thì ghi vào file JSON.
+ * tự nạp ở lần đồng bộ kế tiếp, mặc định trong vòng 30 phút), không có thì ghi vào file JSON.
  * @param {Array<object>} list - Bản ghi cùng cấu trúc recordSignal, origin = 'backtest'
  * @returns {Promise<{added: number, updated: number, unchanged: number, live: number}>}
  */
@@ -264,7 +288,7 @@ function recordSignal(signal, { candleTime, sent, delivered, source }) {
         aiMode: ai ? ai.mode : null,
         aiConfidence: ai ? ai.confidence : null,
       });
-      save([existing]);
+      save([existing], true);
       return existing;
     }
     return null;
@@ -308,7 +332,8 @@ function recordSignal(signal, { candleTime, sent, delivered, source }) {
     closedTime: null,
   };
   records.push(rec);
-  save([rec]);
+  // Tín hiệu bị AI từ chối chỉ để thống kê: lưu gộp ở lần đồng bộ định kỳ
+  save([rec], isLiveSent(rec));
   return rec;
 }
 
@@ -379,9 +404,11 @@ function updateOpenSignals(symbol, candles, { source, isFallback = true, timefra
   const changed = new Set();
   const moves = [];
   const tfMs = timeframeToMs(timeframe);
+  const open = new Set();
 
   for (const rec of records) {
     if (rec.symbol !== symbol || rec.status !== 'OPEN') continue;
+    open.add(rec);
     const recTf = rec.timeframe || CONFIG.timeframe;
     const recTfMs = timeframeToMs(recTf);
     if (recTf !== timeframe) {
@@ -438,10 +465,12 @@ function updateOpenSignals(symbol, candles, { source, isFallback = true, timefra
     }
   }
 
-  if (changed.size > 0) save(changed);
-  // Không có gì đổi nhưng còn bản ghi chưa lưu được vào Postgres: thử lại mỗi lượt quét
-  else if (pendingIds.size > 0 || (dbEnabled() && !dbSynced)) persistToDb();
+  // Ghi Postgres ngay khi lệnh đã gửi vừa đóng hoặc SL vừa báo Telegram (để khởi động lại bot trên máy mất file JSON
+  // không báo lại lần dời SL đó); còn lại lưu gộp ở lần đồng bộ định kỳ
+  const urgent = moves.length > 0 || [...open].some((rec) => rec.status !== 'OPEN' && isLiveSent(rec));
+  if (changed.size > 0) save(changed, urgent);
   else pullIfDue();
+
   return moves;
 }
 
@@ -507,21 +536,9 @@ function listSignals() {
   return load().map(withPnl);
 }
 
-/**
- * Như listSignals nhưng đọc từ Postgres ở mỗi lần gọi (cho dashboard): thấy ngay tín hiệu do tiến trình khác ghi
- * (vd: npm run backtest:day), gộp với bộ nhớ của tiến trình để có cả thay đổi chưa kịp lưu. Không có Postgres thì
- * như listSignals; lỗi kết nối được ném ra để nơi gọi tự dùng listSignals
- */
-async function listStoredSignals() {
-  if (!dbEnabled()) return listSignals();
-  const { rows } = await query('SELECT data FROM signals');
-  return mergeRecords(rows.map((r) => r.data), load()).map(withPnl);
-}
-
 module.exports = {
   initSignalStore,
   loadStoredSignals,
-  listStoredSignals,
   backfillSignals,
   flushSignals,
   signalId,

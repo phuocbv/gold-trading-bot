@@ -138,6 +138,11 @@ const CONFIG = {
   // Postgres lưu lâu dài tín hiệu và mọi lần tạo báo cáo backtest (vd: postgres://user:pass@host:5432/db?sslmode=require).
   // Bỏ trống thì chỉ lưu file JSON trong data/ như trước
   databaseUrl: process.env.DATABASE_URL || '',
+  // Chu kỳ (phút) đồng bộ với Postgres: lưu gộp thay đổi thường xuyên của lệnh đang mở, nạp tín hiệu do tiến trình khác ghi,
+  // kiểm tra báo cáo backtest mới. Thay đổi quan trọng (tín hiệu đã gửi, đóng lệnh, SL đã báo) vẫn được lưu ngay. Dài hơn
+  // thời gian chờ tự tắt của Postgres serverless (Neon: 5 phút) thì Postgres được nghỉ giữa các lần đồng bộ
+  // 0 = ghi Postgres ở mọi thay đổi như trước
+  dbSyncMinutes: parseNonNegative(process.env.DB_SYNC_MINUTES, 30),
 };
 
 module.exports = CONFIG;
